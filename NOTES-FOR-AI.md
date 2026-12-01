@@ -66,11 +66,12 @@ for k, v in pairs(STR_UNPACK(info)) do
 |---|---|---|
 | `end_round` | 全局函数 | `capture_node()` |
 | `new_round` | 全局函数 | `capture_shop()` |
-| `G.FUNCS.use_card` | 按钮回调 | `redeem` / `gain` / `use` |
+| `G.FUNCS.use_card` | 按钮回调 | `redeem` / `gain` / `use`（包内「直接用」记 `gain` + `use` 两行） |
 | `G.FUNCS.skip_booster` | 按钮回调 | `skip` |
+| `G.FUNCS.skip_blind` | 按钮回调 | 跳过盲注 → 建 `skipped = true` 节点（含 `tag`） |
 | `G.FUNCS.buy_from_shop` | 按钮回调 | `buy` |
 | `G.FUNCS.sell_card` | 按钮回调 | `sell` |
-| `create_card` | 全局函数 | 塔罗生成物 → `gain` |
+| `create_card` | 全局函数 | 塔罗生成物 → `gain`；tag 送小丑（`top` / `rta` / `uta`）→ `gain`（独立行） |
 | `Game:update` | 方法 | `check_win_checkpoint()` |
 | `create_UIBox_win` | 全局函数 | 兜底 `finalize_run("win")` |
 | `Game:update_game_over` | 方法 | `finalize_run("loss" / "endless_loss")` |
@@ -259,8 +260,10 @@ LuaJIT 每个 chunk 的常量表上限是 65,536，超了 `load()` 返回 nil、
    （用 `G.STATE == G.STATES.SHOP` 判断）；塔罗生成的 `gain` 延迟 0.4 秒回来，状态可能已经
    变了，所以继承它那条 `use` 的 phase。旧数据没有 phase，仍归商店。
 
-网格按 `(ante, slot)` 建索引而不是数组下标：跳过盲注时留透明占位，1-3 始终在第三格，
-2-1 不会顶到 1-1 的位置。每页 8 个 ante = 24 格。
+网格按 `(ante, slot)` 建索引而不是数组下标：跳过的盲注也会建一个 `skipped = true` 节点
+（`begin_skipped_blind()`，在 `skip_blind` 原函数之前建，因为原函数会立刻翻 `blind_on_deck`
+并触发 tag），格子上写「· 跳过」，点进去是 tag 和它送出的包/小丑。真正没记录到的才留透明
+占位，1-3 始终在第三格，2-1 不会顶到 1-1 的位置。每页 8 个 ante = 24 格。
 
 ### 读失败时的行为（不要破坏）
 

@@ -1001,12 +1001,16 @@ end
 
 -- Picking a card out of an opened booster runs through use_card too, but the card is not a
 -- consumable, so it needs its own flag to be told apart from buying or using something.
+-- Steamodded opens every registered pack with its own state (globals.lua: SMODS_BOOSTER_OPENED =
+-- 999, set in card.lua when the pack is opened), so the five vanilla states alone never match and
+-- a picked Joker would fall through every branch of the use_card hook unrecorded.
 local function in_pack_state()
     local state = G and G.STATE
     local states = G and G.STATES
     if not state or not states then return false end
     return state == states.TAROT_PACK or state == states.PLANET_PACK or state == states.SPECTRAL_PACK
         or state == states.STANDARD_PACK or state == states.BUFFOON_PACK
+        or state == states.SMODS_BOOSTER_OPENED
 end
 
 -- Every action is written straight onto the blind it belongs to. The rule is positional: a blind
@@ -1039,10 +1043,22 @@ local function append_event(kind, card, extra)
     -- delayed and may land after the state changed, so it inherits the phase of its "use".
     local phase = (G and G.STATES and G.STATE == G.STATES.SHOP) and "shop" or "play"
     local last = node.shop.items[#node.shop.items]
-    if kind == "gain" and last and last.kind == "use" then
+    -- A consumable spent straight out of a pack lands right after that pack's "use" row (see the
+    -- use_card hook), so it belongs to the pack's phase instead of whatever state the pack screen
+    -- reports (a pack state, or BLIND_SELECT for a tag-given pack).
+    if kind == "use" and last and last.kind == "use" and last.set == "Booster" then
+        phase = last.phase or phase
+    end
+    if kind == "gain" and extra ~= "tag" and last and last.kind == "use" then
         entry.phase = last.phase or phase
         last.gained = last.gained or {}
         last.gained[#last.gained + 1] = entry
+    elseif kind == "skip" and last and last.kind == "use" and last.set == "Booster" then
+        -- Skipping closes the pack that is already on the list, so hang the result on that row:
+        -- it renders as "Jumbo Buffoon Pack -> Skipped" and inherits the pack's shop phase. As a
+        -- row of its own it would carry phase = play (G.STATE is a pack state, not SHOP) and end
+        -- up under "during the blind" instead of next to its pack.
+        last.skipped = true
     else
         entry.phase = phase
         node.shop.items[#node.shop.items + 1] = entry
@@ -1066,6 +1082,10 @@ end
 -- The Empress is NOT in this list on purpose: it does not spawn anything, it adds Mult to two
 -- cards. The planet maker is The High Priestess.
 local SPAWN_KEY_APPEND = { jud = true, sou = true, emp = true, pri = true, fool = true }
+-- Tag rewards that hand over a Joker use the same function with their own key_append
+-- (tag.lua: Top-up 'top', Rare 'rta', Uncommon 'uta'). Recording them keeps a skipped blind's
+-- node showing what the tag actually gave; the three keys appear nowhere else in the game dump.
+local TAG_JOKER_KEY_APPEND = { top = true, rta = true, uta = true }
 
 -- Forwarded through "..." on purpose: vanilla's signature is
 -- create_card(_type, area, legendary, _rarity, skip_materialize, soulable, forced_key, key_append)
@@ -1076,8 +1096,14 @@ if type(original_create_card) == "function" then
     create_card = function(...)
         local card = original_create_card(...)
         local key_append = select(8, ...)
-        if card and key_append and SPAWN_KEY_APPEND[key_append] then
-            append_event("gain", card)
+        if card and key_append then
+            if SPAWN_KEY_APPEND[key_append] then
+                append_event("gain", card)
+            elseif TAG_JOKER_KEY_APPEND[key_append] then
+                -- Independent row: it comes from a tag, not from the pack / card that happens to
+                -- sit right above it on the list.
+                append_event("gain", card, "tag")
+            end
         end
         return card
     end
@@ -1254,6 +1280,54 @@ local function begin_blind()
         shop = { packs = 0, purchased = 0, rerolls = 0, vouchers = {}, items = {} },
         at = now_text()
     }
+    upsert_run(current, true)
+end
+
+-- A skipped blind still owns a node. It carries no score, but it is where the tag and anything the
+-- tag hands over (a free pack, a Joker) are filed, so the "by ante" grid keeps a clickable cell
+-- instead of a blank one. Must run BEFORE the vanilla skip_blind: that function flips
+-- blind_on_deck to the next blind and fires the tag on the same frame.
+local SKIP_BLIND_SLOT = { Small = 1, Big = 2, Boss = 3 }
+
+local function begin_skipped_blind(tag)
+    local current = current_run_record()
+    if not current or not G or not G.GAME then return end
+    local resets = G.GAME.round_resets or {}
+    local ante = tonumber(resets.ante) or tonumber(current_ante())
+    if not ante then return end
+    local on_deck = G.GAME.blind_on_deck
+    local slot = SKIP_BLIND_SLOT[on_deck]
+    if not slot then return end
+
+    local label = tostring(ante) .. "-" .. tostring(slot)
+    current.nodes = current.nodes or {}
+    local nodes = current.nodes
+    -- Skip-SL can rewind past this point and fire the hook again; never open the same cell twice.
+    for _, node in ipairs(nodes) do
+        if node.label == label and node.skipped then return end
+    end
+
+    local chosen = resets.blind_choices and resets.blind_choices[on_deck]
+    local chosen_config = chosen and chosen.config and chosen.config.blind
+    nodes[#nodes + 1] = {
+        ante = ante,
+        slot = slot,
+        label = label,
+        blind_key = chosen_config and chosen_config.key,
+        blind_name = chosen_config and chosen_config.name,
+        blind_fallback = chosen and chosen.name,
+        skipped = true,
+        tag = tag and { key = tag.key, fallback = tag.name } or nil,
+        chips = 0,
+        dollars = 0,
+        hands_left = 0,
+        discards_left = 0,
+        hands = {},
+        hand_plays = {},
+        shop = { packs = 0, purchased = 0, rerolls = 0, vouchers = {}, items = {} },
+        at = now_text()
+    }
+    current.updated_at = now_text()
     upsert_run(current, true)
 end
 
@@ -2400,6 +2474,8 @@ local function append_item_rows(rows, items, state_key, prefix)
                 verb = loc("event_sell")
             elseif item.kind == "redeem" then
                 verb = loc("event_redeem")
+            elseif item.kind == "gain" then
+                verb = loc("event_gain")
             else
                 verb = loc("event_use")
             end
@@ -2410,6 +2486,9 @@ local function append_item_rows(rows, items, state_key, prefix)
                 names[#names + 1] = localized_name(got.key, got.set, got.name)
             end
             text = text .. "  → " .. loc("event_gain") .. " " .. table.concat(names, ", ")
+        end
+        if item.skipped then
+            text = text .. "  → " .. loc("event_skip")
         end
         rows[#rows + 1] = row_text("    " .. verb, text)
     end
@@ -2425,6 +2504,17 @@ local function node_detail_page(node)
     rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = {
         simple_button(loc("back"), "runarchive_node_back", G.C.BLUE, 1.6)
     }}
+    -- A skipped blind has no score line, no hands and no shop; it only has the tag it paid out.
+    if node.skipped then
+        local items = (type(node.shop) == "table" and node.shop.items) or {}
+        local tag = node.tag
+        local tag_name = tag and (tag.fallback or tag.key) or nil
+        rows[#rows + 1] = row_text(loc("event_skip"),
+            tag_name and (loc("event_gain") .. " " .. tostring(tag_name)) or "")
+        append_item_rows(rows, items, "item_page", "item")
+        rows[#rows + 1] = row_text(loc("finished"), node.at or "-")
+        return rows
+    end
     rows[#rows + 1] = row_text(loc("node_chips"), number_text(node.chips or 0))
     rows[#rows + 1] = row_text(loc("money"), "$" .. tostring(node.dollars or 0))
     rows[#rows + 1] = row_text(loc("node_left"), tostring(node.hands_left or 0) .. " / " .. tostring(node.discards_left or 0))
@@ -2549,9 +2639,11 @@ local function detail_nodes(run)
                     RunArchive.hand_list = false
                     G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
                 end
+                local cell_label = tostring(node.label or (tostring(ante) .. "-" .. tostring(slot)))
+                    .. " " .. localized_blind(node)
+                if node.skipped then cell_label = cell_label .. " · " .. loc("event_skip") end
                 cells[#cells + 1] = simple_button(
-                    tostring(node.label or (tostring(ante) .. "-" .. tostring(slot))) .. " " .. localized_blind(node),
-                    func, G.C.BLUE, 3.7,
+                    cell_label, func, G.C.BLUE, 3.7,
                     is_chinese_language() and NODE_LABEL_SCALE_ZH or NODE_LABEL_SCALE_OTHER)
             else
                 -- Invisible spacer: no text, no button, just the cell so the three columns line up.
@@ -2716,7 +2808,17 @@ G.FUNCS.use_card = function(e, mute, nosave)
         if card.ability.set == "Voucher" then
             append_event("redeem", card)
         elseif in_pack_state() then
-            append_event("gain", card) -- taken out of an opened pack
+            -- Two buttons inside a pack both route through use_card: "select" takes the card,
+            -- "use" spends it right there (only the second carries func = can_use_consumeable).
+            -- The direct use is recorded as two rows so it still shows where the card came from:
+            -- "Pack -> got Emperor", then "Use Emperor -> got ...". The use row inherits the
+            -- pack's phase from append_event.
+            if e and e.config and e.config.func == "can_use_consumeable" then
+                append_event("gain", card)
+                append_event("use", card)
+            else
+                append_event("gain", card) -- taken out of an opened pack
+            end
         elseif card.ability.consumeable or card.ability.set == "Booster" then
             append_event("use", card)
         end
@@ -2729,6 +2831,25 @@ if type(original_skip_booster) == "function" then
     G.FUNCS.skip_booster = function(e)
         append_event("skip", nil, "booster")
         return original_skip_booster(e)
+    end
+end
+
+-- Skipping a blind: the node has to exist before the original runs, because vanilla reads
+-- blind_on_deck and then fires the tag on the same frame. The tag lives on the button's
+-- tag_container child (vanilla reads it the same way), not on e.config.
+local original_skip_blind = G.FUNCS.skip_blind
+if type(original_skip_blind) == "function" then
+    G.FUNCS.skip_blind = function(e)
+        local tag = e and e.config and e.config.ref_table or nil
+        local ok, container = pcall(function()
+            return e and e.UIBox and e.UIBox:get_UIE_by_ID("tag_container")
+        end)
+        if ok and container and container.config and container.config.ref_table then
+            tag = container.config.ref_table
+        end
+        local ok2, err2 = pcall(begin_skipped_blind, tag)
+        if not ok2 then print("[BalatroRunArchive] skip blind failed: " .. tostring(err2)) end
+        return original_skip_blind(e)
     end
 end
 

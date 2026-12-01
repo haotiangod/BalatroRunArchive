@@ -32,13 +32,13 @@
 ## 装本体
 
 1. 解压 `BalatroRunArchive` 文件夹（不要解开里面的文件）到 `%APPDATA%\Balatro\Mods\`
-2. 如果装了 **Balatro Comfort Pack**，打开 `%APPDATA%\Balatro\Mods\BalatroComfortPack\config.lua`，把这一行改成 `false`：
+2. 如果装了 **Balatro Comfort Pack**，一般不用动：Comfort Pack 检测到独立版 `BalatroRunArchive` 已安装时，会自动停用它自带的 `run_history`（`main.lua` 里的 `standalone_mod_available`，状态显示为 `external`），两边不会各记一份。只有发现 `comfort-run-history` 里出现重复对局时，才需要打开 `%APPDATA%\Balatro\Mods\BalatroComfortPack\config.lua`，把这一行改成 `false`：
 
    ```lua
    run_history = false,
    ```
 
-   不关的话两边会各记一份，数据重复。没装 Comfort Pack 就跳过。
+   没装 Comfort Pack 就跳过。
 
 3. 完全退出游戏再启动
 
@@ -122,6 +122,8 @@ CSV 用 UTF-8 带 BOM，Excel 直接双击打开不会乱码。
 - **最后一注后面的商店只记明细**：买了什么、用了什么会记下来，但「开包数 / 重掷数 / 购买数」这几个汇总要等下一个盲注开始才算，所以最后一家的这三个数字是 0
 - **卡包名是写死的中文**：游戏本体没给卡包做本地化，15 个名字硬编码在 `run_archive.lua` 里
 - **塔罗生成物只追这几种**：审判、灵魂、皇帝、女祭司、愚者用掉之后生成的东西，会记在「使用」那一行后面。女皇不加进来是因为它不生成卡（只给两张牌加 Mult），其余塔罗的牌面转换也不追
+- **跳过盲注也有格子**：跳过后会建一个「· 跳过」节点，点进去是获得的标签和标签送出的包/小丑；标签送钱、送优惠券不单独记
+- **包内直接用掉会记两行**：在包里对一张塔罗/星球点「使用」（不是「选择」）时，先记「使用 包 → 获得 xx」，再记「使用 xx → 获得 …」，这样能看出这张牌是从哪个包来的
 
 ## 许可证
 
