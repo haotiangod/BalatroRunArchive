@@ -20,7 +20,9 @@ local ARCHIVE_KEY = "balatro_run_archive"
 local win_saved = false
 local CURRENT_KEY = "balatro_run_archive_current"
 local ARCHIVE_VERSION = 1
-local MAX_RUNS = 500
+-- 2000 而不是原版的 500：一局一个文件，500 这个数字只影响 index 的大小，不影响单局文件。
+-- 2000 局时 index 约 4 万个常量，离 LuaJIT 的 65,536 还有余量；再往上 index 自己就会撞墙。
+local MAX_RUNS = 2000
 local MAX_EVENTS = 80
 local MAX_HANDS = 100
 local MAX_FINAL_CARDS = 140
