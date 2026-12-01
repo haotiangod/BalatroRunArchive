@@ -13,6 +13,7 @@ RunArchive.confirm_clear = RunArchive.confirm_clear or false
 RunArchive.final_expanded = RunArchive.final_expanded or {}
 -- Which blind node the "by ante" tab is drilled into; nil shows the 1-1 / 1-2 / 1-3 list.
 RunArchive.node_id = RunArchive.node_id or nil
+RunArchive.node_page = RunArchive.node_page or 1
 RunArchive.final_pages = RunArchive.final_pages or {}
 
 local ARCHIVE_KEY = "balatro_run_archive"
@@ -27,6 +28,17 @@ local MAX_EVENTS = 80
 local MAX_HANDS = 100
 local MAX_FINAL_CARDS = 140
 local LIST_PAGE_SIZE = 5
+-- The "by ante" grid draws three buttons per row, so one row is one ante. A run that stops at
+-- ante 8 is 24 nodes = 8 rows and fits one screen; endless runs go to ante 39 (117 nodes = 39
+-- rows) and the bottom of the grid lands off-screen with no way to scroll. 24 nodes is therefore
+-- one page: an ante-8 run keeps exactly the layout it had before, and endless gets a pager.
+-- If 8 rows plus the pager still crowds the bottom edge, lower this to 21 (7 rows).
+local NODE_PAGE_SIZE = 24
+-- Node buttons hold a label plus a blind name, so they get their own text size instead of the
+-- 0.27 / 0.24 that simple_button defaults to. The row height is still minh 0.45, so raising this
+-- makes the text bigger without pushing the grid downwards.
+local NODE_LABEL_SCALE_ZH = 0.30
+local NODE_LABEL_SCALE_OTHER = 0.27
 local FINAL_CARD_PAGE_SIZE = 32
 local FINAL_CARD_ROW_SIZE = 8
 local FINAL_CARD_SCALE = 0.42
@@ -950,9 +962,12 @@ local function sync_saved_current_to_profile()
 end
 
 local function trim_list(list, max)
+    local dropped = 0
     while #list > max do
         table.remove(list, 1)
+        dropped = dropped + 1
     end
+    return dropped
 end
 
 -- Picking a card out of an opened booster runs through use_card too, but the card is not a
@@ -981,7 +996,13 @@ local function append_event(kind, card, extra)
         blind_fallback = blind_fallback,
         at = now_text()
     }
-    trim_list(current.events, MAX_EVENTS)
+    -- Count the entries trim_list just dropped, so the shop cursor can still be mapped back onto
+    -- the array after old events fall off the front. Without this the cursor slowly turns into an
+    -- index past the end and capture_shop silently records an empty shop.
+    local dropped = trim_list(current.events, MAX_EVENTS)
+    if dropped > 0 then
+        current._event_dropped = (tonumber(current._event_dropped) or 0) + dropped
+    end
     current.updated_at = now_text()
 end
 
@@ -1121,8 +1142,10 @@ local function capture_node()
     local key, name, fallback = blind_data()
     local round_state = G.GAME.current_round or {}
     local slot = blind_slot()
-    -- Everything logged from here on belongs to the shop that follows this blind.
-    current._event_cursor = #(current.events or {}) + 1
+    -- Everything logged from here on belongs to the shop that follows this blind. The cursor is an
+    -- absolute serial number (trimmed-away events included), because the events array itself is a
+    -- sliding window of the last MAX_EVENTS entries and its indices shift underneath us.
+    current._event_cursor = (tonumber(current._event_dropped) or 0) + #(current.events or {}) + 1
     current.nodes = current.nodes or {}
     current.nodes[#current.nodes + 1] = {
         ante = ante,
@@ -1174,10 +1197,15 @@ local function capture_shop()
     end
 
     -- What the player actually bought or used between this blind and the next: every event logged
-    -- after capture_node stamped the cursor.
+    -- after capture_node stamped the cursor. The cursor is absolute, so shift it back by the number
+    -- of entries that have since been trimmed off the front. If the cursor itself was trimmed it
+    -- means this shop produced more than MAX_EVENTS entries, in which case everything still in the
+    -- array belongs to this shop and scanning from 1 is correct.
     local items = {}
     local events = current.events or {}
-    for i = tonumber(current._event_cursor) or 1, #events do
+    local from = math.max(1,
+        (tonumber(current._event_cursor) or 1) - (tonumber(current._event_dropped) or 0))
+    for i = from, #events do
         local ev = events[i]
         if ev and ev.kind then
             local card = ev.card or {}
@@ -1681,7 +1709,7 @@ local function row_text(left, right, scale)
     }}
 end
 
-function simple_button(label, button, colour, minw)
+function simple_button(label, button, colour, minw, scale)
     return { n = G.UIT.C, config = {
         align = "cm",
         padding = 0.05,
@@ -1693,7 +1721,7 @@ function simple_button(label, button, colour, minw)
         minw = minw or 1.25,
         minh = 0.45
     }, nodes = {
-        text_node(label, is_chinese_language() and 0.27 or 0.24, G.C.UI.TEXT_LIGHT, true)
+        text_node(label, scale or (is_chinese_language() and 0.27 or 0.24), G.C.UI.TEXT_LIGHT, true)
     }}
 end
 
@@ -1956,6 +1984,7 @@ local function create_run_row(run)
         RunArchive.detail_id = run.id
         RunArchive.detail_tab = "overview"
         RunArchive.node_id = nil -- a different run never keeps the previous node selection
+        RunArchive.node_page = 1 -- ...nor its page
         G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
     end
 
@@ -2094,6 +2123,7 @@ local function detail_tab_button(label, tab)
     G.FUNCS[func] = function()
         RunArchive.detail_tab = tab
         RunArchive.node_id = nil -- switching tabs always returns to the node list
+        RunArchive.node_page = 1 -- and to its first page
         G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
     end
     return simple_button(label, func, RunArchive.detail_tab == tab and G.C.GREEN or G.C.BLUE, 1.45)
@@ -2238,13 +2268,21 @@ local function detail_nodes(run)
 
     -- Three buttons per row: 1-1 / 1-2 / 1-3, then the next ante. The chips figure is left out here;
     -- it lives on the node's own page so the grid stays scannable.
+    -- Paged at NODE_PAGE_SIZE nodes. The pager row only appears when there is more than one page,
+    -- so an ante-8 run (24 nodes) keeps exactly the single-screen layout it had before.
+    local pages = math.max(1, math.ceil(#nodes / NODE_PAGE_SIZE))
+    RunArchive.node_page = math.max(1, math.min(RunArchive.node_page or 1, pages))
+    local page = RunArchive.node_page
+    local start_i = ((page - 1) * NODE_PAGE_SIZE) + 1
+    local end_i = math.min(#nodes, start_i + NODE_PAGE_SIZE - 1)
+
     local rows = {}
-    local i = 1
-    while i <= #nodes do
+    local i = start_i
+    while i <= end_i do
         local cells = {}
         for offset = 0, 2 do
             local idx = i + offset
-            local node = nodes[idx]
+            local node = idx <= end_i and nodes[idx] or nil
             if node then
                 local func = "runarchive_open_node_" .. tostring(idx)
                 G.FUNCS[func] = function()
@@ -2252,11 +2290,32 @@ local function detail_nodes(run)
                     G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
                 end
                 cells[#cells + 1] = simple_button(
-                    tostring(node.label or "?") .. " " .. localized_blind(node), func, G.C.BLUE, 3.7)
+                    tostring(node.label or "?") .. " " .. localized_blind(node), func, G.C.BLUE, 3.7,
+                    is_chinese_language() and NODE_LABEL_SCALE_ZH or NODE_LABEL_SCALE_OTHER)
             end
         end
         rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.02 }, nodes = cells }
         i = i + 3
+    end
+
+    if pages > 1 then
+        G.FUNCS.runarchive_node_prev = function()
+            RunArchive.node_page = math.max(1, (RunArchive.node_page or 1) - 1)
+            reopen_detail_overlay()
+        end
+        G.FUNCS.runarchive_node_next = function()
+            RunArchive.node_page = math.min(pages, (RunArchive.node_page or 1) + 1)
+            reopen_detail_overlay()
+        end
+        rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.03 }, nodes = {
+            simple_button(loc("prev"), "runarchive_node_prev",
+                page > 1 and G.C.BLUE or G.C.UI.BACKGROUND_INACTIVE, 1.2),
+            { n = G.UIT.C, config = { align = "cm", minw = 1.2, padding = 0.03 }, nodes = {
+                text_node(fill(loc("section_page"), page, pages), 0.22, secondary_colour(), true)
+            }},
+            simple_button(loc("next"), "runarchive_node_next",
+                page < pages and G.C.BLUE or G.C.UI.BACKGROUND_INACTIVE, 1.2)
+        }}
     end
     return rows
 end
