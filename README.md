@@ -58,6 +58,30 @@
 
 都是文本文件，可以直接打开看。删掉某个 `runs\N.lua` 不会让游戏崩溃，那一局只是点不进详情。
 
+## 导出成 JSON / CSV（做统计用）
+
+`tools\lua2json.py` 把这些 Lua 文件转成通用格式，不需要装 Lua。
+
+```
+python tools\lua2json.py
+```
+
+默认读 `%APPDATA%\Balatro\comfort-run-history`，输出到同目录的 `export\`：
+
+| 文件 | 内容 |
+|---|---|
+| `runs.json` | 每局完整数据，卡牌、事件、节点都在 |
+| `runs.csv` | 每局一行：结果、牌组、赌注、幕数、最高手牌、用时 |
+| `nodes.csv` | 每个盲注一行：得分、金币、剩余手牌、牌型、商店买卖 |
+
+也能指定路径：
+
+```
+python tools\lua2json.py "D:\my-save\comfort-run-history" "D:\out"
+```
+
+CSV 用 UTF-8 带 BOM，Excel 直接双击打开不会乱码。
+
 ## 界面
 
 历史战绩 →「详情」，三个页签：
