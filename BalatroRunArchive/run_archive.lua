@@ -14,6 +14,8 @@ RunArchive.final_expanded = RunArchive.final_expanded or {}
 -- Which blind node the "by ante" tab is drilled into; nil shows the 1-1 / 1-2 / 1-3 list.
 RunArchive.node_id = RunArchive.node_id or nil
 RunArchive.node_page = RunArchive.node_page or 1
+RunArchive.play_page = RunArchive.play_page or 1
+RunArchive.item_page = RunArchive.item_page or 1
 RunArchive.final_pages = RunArchive.final_pages or {}
 
 local ARCHIVE_KEY = "balatro_run_archive"
@@ -24,9 +26,18 @@ local ARCHIVE_VERSION = 1
 -- 2000 而不是原版的 500：一局一个文件，500 这个数字只影响 index 的大小，不影响单局文件。
 -- 2000 局时 index 约 4 万个常量，离 LuaJIT 的 65,536 还有余量；再往上 index 自己就会撞墙。
 local MAX_RUNS = 2000
-local MAX_HANDS = 100
+-- A blind normally gives 4 hands + 3 discards; 40 leaves room for mods that hand out more.
+local MAX_HAND_PLAYS_PER_BLIND = 40
+-- Warn once per blind if a shop produces far more actions than expected. A normal blind is under
+-- 30; 200 costs about 17 KB and 400 constants, still harmless -- the point is to catch a mod that
+-- runs away, not to throttle anything.
+local SHOP_ITEM_WARN = 200
+local warned_nodes = {}
 local MAX_FINAL_CARDS = 140
 local LIST_PAGE_SIZE = 5
+-- One blind is normally a handful of hands and a handful of shop actions; 8 per page keeps both
+-- sections readable without turning the detail page into a wall of text.
+local NODE_LIST_PAGE_SIZE = 8
 -- The "by ante" grid draws three buttons per row, so one row is one ante. A run that stops at
 -- ante 8 is 24 nodes = 8 rows and fits one screen; endless runs go to ante 39 (117 nodes = 39
 -- rows) and the bottom of the grid lands off-screen with no way to scroll. 24 nodes is therefore
@@ -80,6 +91,10 @@ local text = {
         node_hands = "Hands played",
         node_left = "Hands / discards left",
         node_empty = "No node records for this run",
+        phase_play = "During the blind",
+        phase_shop = "After the blind (shop)",
+        hand_play = "Played",
+        hand_discard = "Discarded",
         shop = "Shop",
         shop_packs = "Packs",
         shop_purchased = "Bought",
@@ -179,6 +194,10 @@ local text = {
         node_hands = "牌型",
         node_left = "剩余手牌 / 弃牌",
         node_empty = "这一局没有节点记录",
+        phase_play = "对局内",
+        phase_shop = "商店内",
+        hand_play = "出牌",
+        hand_discard = "弃牌",
         shop = "商店",
         shop_packs = "卡包",
         shop_purchased = "购买",
@@ -278,6 +297,10 @@ local text = {
         node_hands = "牌型",
         node_left = "剩餘手牌 / 棄牌",
         node_empty = "這一局沒有節點記錄",
+        phase_play = "對局內",
+        phase_shop = "商店內",
+        hand_play = "出牌",
+        hand_discard = "棄牌",
         shop = "商店",
         shop_packs = "卡包",
         shop_purchased = "購買",
@@ -565,12 +588,24 @@ local function encode_value(value, out, depth)
     end
 end
 
+-- Soft fuse: warn once per file when a run gets unusually large, but keep writing everything.
+-- The thresholds are deliberately far above anything the vanilla game can reach (a fully packed
+-- Ante-39 run is ~440 KB, ~1.47 MB with hands enabled). If one does fire, that tells us a mod is
+-- producing far more data than expected and it is time to measure before changing the layout.
+local FILE_SIZE_WARN = 2 * 1024 * 1024
+local warned_paths = {}
+
 local function write_lua(path, value)
     local dir = path:match("^(.*)/[^/]+$")
     if dir then love.filesystem.createDirectory(dir) end
     local out = {}
     encode_value(value, out, 0)
-    return love.filesystem.write(path, "return " .. table.concat(out) .. "\n")
+    local body = "return " .. table.concat(out) .. "\n"
+    if #body > FILE_SIZE_WARN and not warned_paths[path] then
+        warned_paths[path] = true
+        print(string.format("[RunArchive] large file: %s = %d bytes", tostring(path), #body))
+    end
+    return love.filesystem.write(path, body)
 end
 
 local function read_lua(path)
@@ -959,15 +994,6 @@ local function sync_saved_current_to_profile()
     end
 end
 
-local function trim_list(list, max)
-    local dropped = 0
-    while #list > max do
-        table.remove(list, 1)
-        dropped = dropped + 1
-    end
-    return dropped
-end
-
 -- Picking a card out of an opened booster runs through use_card too, but the card is not a
 -- consumable, so it needs its own flag to be told apart from buying or using something.
 local function in_pack_state()
@@ -978,17 +1004,14 @@ local function in_pack_state()
         or state == states.STANDARD_PACK or state == states.BUFFOON_PACK
 end
 
--- Every shop action is written straight onto the blind it belongs to. The rule is positional: a
--- blind owns itself plus the shop that follows it, which is exactly nodes[#nodes] until the next
--- capture_node() appends a new one. So the target is known the moment the action happens and
--- nothing has to be buffered, sliced by a cursor, or re-mapped when an old event is trimmed.
+-- Every action is written straight onto the blind it belongs to. The rule is positional: a blind
+-- owns itself plus the shop that follows it, which is exactly nodes[#nodes] until the next
+-- begin_blind() opens a new one. So the target is known the moment the action happens and nothing
+-- has to be buffered, sliced by a cursor, or re-mapped when an old event is trimmed.
 --
--- Two consequences worth knowing:
---   * A consumable used *during* a blind still lands on the previous node's shop, because the
---     current blind has no node of its own yet. The buffered version behaved the same way.
---   * If the run ends on the final blind, that blind's shop still keeps its items (the node
---     exists by then), it only misses the packs / reroll / purchase totals, which capture_shop()
---     would have filled at the start of the next blind.
+-- One consequence worth knowing:
+--   * The node is opened at the start of the blind, so a consumable used during the fight and a
+--     card bought in the shop that follows both land on the same node -- which is the whole point.
 local function append_event(kind, card, extra)
     local current = ensure_current_run()
     if not current then return end
@@ -1013,6 +1036,12 @@ local function append_event(kind, card, extra)
         last.gained[#last.gained + 1] = entry
     else
         node.shop.items[#node.shop.items + 1] = entry
+    end
+    local count = #node.shop.items
+    if count > SHOP_ITEM_WARN and not warned_nodes[node] then
+        warned_nodes[node] = true
+        print(string.format("[RunArchive] shop actions high: run %s blind %s = %d items",
+            tostring(current.id), tostring(node.label), count))
     end
     current.updated_at = now_text()
 end
@@ -1044,27 +1073,32 @@ if type(original_create_card) == "function" then
     end
 end
 
+-- Compact card identity for a hand. card_data() would dump the whole 22-field card_state here --
+-- about 1.9 KB per card -- and with 4-7 hands per blind over 39 antes that alone reaches 8.5 MB.
+-- The hand view only needs to identify the cards, so keep rank / suit / enhancement / edition /
+-- seal and drop the rest.
 local function highlighted_cards()
     local cards = {}
     if not G or not G.hand or type(G.hand.highlighted) ~= "table" then return cards end
     for _, card in ipairs(G.hand.highlighted) do
-        cards[#cards + 1] = card_data(card)
+        local base = card.base or {}
+        local ability = card.ability or {}
+        cards[#cards + 1] = {
+            rank = base.value,
+            suit = base.suit,
+            enhancement = ability.enhancement_key,
+            edition = card.edition and card.edition.key,
+            seal = card.seal
+        }
     end
     return cards
 end
 
--- === per-hand recording: off by default ===
--- Everything below is dead on purpose. Nothing calls append_hand(), so `hands` stays an empty
--- table in every run file (verified: append_hand has exactly one occurrence in this file, its own
--- definition). The stats the archive actually shows come from a different source -- the per-node
--- "which poker hands were played in this blind" list, built by capture_node() from
--- G.GAME.hands[key].played_this_round. That is the intended granularity: hand types per blind,
--- not every individual hand.
---
--- The hooks that would turn it on live at the bottom of this file, inside a block comment. Read
--- that block before enabling: recording every hand is roughly a 5x bigger run file and a 3x
--- bigger write per blind (measured: 3,528 constants / 1.6 MB vs 1,368 / 590 KB at Ante 39), and
--- the UI has no third level to show them yet.
+-- === per-hand recording ===
+-- One entry per hand played or discarded, stored on the blind it happened in (node.hand_plays).
+-- The hand type comes from get_poker_hand_info while the cards are still highlighted; the score
+-- is backfilled later by the check_and_set_high_score hook. This is a second, finer view than the
+-- per-blind hand-type summary in node.hands, which is what the archive used to show on its own.
 local function append_hand(kind)
     local current = ensure_current_run()
     if not current then return end
@@ -1079,20 +1113,21 @@ local function append_hand(kind)
         end
     end
 
-    local blind_key, blind_name, blind_fallback = blind_data()
-    current.hands = current.hands or {}
-    current.hands[#current.hands + 1] = {
+    local nodes = current.nodes
+    if type(nodes) ~= "table" or #nodes == 0 then return end
+    local node = nodes[#nodes]
+    node.hand_plays = node.hand_plays or {}
+    local plays = node.hand_plays
+    plays[#plays + 1] = {
         kind = kind,
         hand_key = hand_key,
         cards = highlighted_cards(),
-        ante = current_ante(),
-        round = current_round(),
-        blind_key = blind_key,
-        blind_name = blind_name,
-        blind_fallback = blind_fallback,
         at = now_text()
+        -- `chips` is filled in by the check_and_set_high_score hook once this hand finishes.
     }
-    trim_list(current.hands, MAX_HANDS)
+    -- A blind is normally a handful of hands, but keep a hard ceiling in case a mod hands out
+    -- extra hands indefinitely. Dropping the oldest is preferable to a runaway file.
+    if #plays > MAX_HAND_PLAYS_PER_BLIND then table.remove(plays, 1) end
     current.updated_at = now_text()
 end
 
@@ -1173,11 +1208,51 @@ local function blind_slot()
     return 1
 end
 
-local function capture_node()
+-- A blind owns itself plus the shop that follows it. The node is opened at the START of the blind,
+-- right after new_round() has installed G.GAME.blind, so actions taken during the fight -- tarot
+-- uses, hands played -- already have a node to land on. Before this change the node was created
+-- at end_round, and anything used in combat was filed under the previous blind.
+local function begin_blind()
     local current = current_run_record()
     if not current or not G or not G.GAME then return end
     local ante = tonumber(current_ante())
     if not ante then return end
+    local key, name, fallback = blind_data()
+    local slot = blind_slot()
+    current.nodes = current.nodes or {}
+    current.nodes[#current.nodes + 1] = {
+        ante = ante,
+        slot = slot,
+        label = tostring(ante) .. "-" .. tostring(slot),
+        blind_key = key,
+        blind_name = name,
+        blind_fallback = fallback,
+        chips = 0,
+        dollars = 0,
+        hands_left = 0,
+        discards_left = 0,
+        hands = {},
+        hand_plays = {},
+        shop = { packs = 0, purchased = 0, rerolls = 0, vouchers = {}, items = {} },
+        at = now_text()
+    }
+    upsert_run(current, true)
+end
+
+-- Fills in the numbers that only exist once the round is over. end_round defers its own work into
+-- a delayed event, and played_this_round is zeroed at the start of the next round, so this runs at
+-- the call site. The node itself was already opened by begin_blind().
+local function capture_node()
+    local current = current_run_record()
+    if not current or not G or not G.GAME then return end
+    local nodes = current.nodes
+    if type(nodes) ~= "table" or #nodes == 0 then
+        -- A restored run may arrive here without a fresh node (older save).
+        begin_blind()
+        nodes = current.nodes
+        if type(nodes) ~= "table" or #nodes == 0 then return end
+    end
+    local node = nodes[#nodes]
 
     local hands = {}
     for hand_key, state in pairs(G.GAME.hands or {}) do
@@ -1189,28 +1264,12 @@ local function capture_node()
         return tostring(a.key) < tostring(b.key)
     end)
 
-    local key, name, fallback = blind_data()
     local round_state = G.GAME.current_round or {}
-    local slot = blind_slot()
-    -- The node opens with an empty shop: everything the player does before the next blind starts
-    -- is appended to it directly (see append_event), so a run that ends here still keeps its
-    -- final shop, and there is no cursor to keep in sync with anything.
-    current.nodes = current.nodes or {}
-    current.nodes[#current.nodes + 1] = {
-        ante = ante,
-        slot = slot,
-        label = tostring(ante) .. "-" .. tostring(slot),
-        blind_key = key,
-        blind_name = name,
-        blind_fallback = fallback,
-        chips = tonumber(G.GAME.chips) or 0,
-        dollars = tonumber(G.GAME.dollars) or 0,
-        hands_left = tonumber(round_state.hands_left) or 0,
-        discards_left = tonumber(round_state.discards_left) or 0,
-        hands = hands,
-        shop = { packs = 0, purchased = 0, rerolls = 0, vouchers = {}, items = {} },
-        at = now_text()
-    }
+    node.chips = tonumber(G.GAME.chips) or 0
+    node.dollars = tonumber(G.GAME.dollars) or 0
+    node.hands_left = tonumber(round_state.hands_left) or 0
+    node.discards_left = tonumber(round_state.discards_left) or 0
+    node.hands = hands
     upsert_run(current, true)
 end
 
@@ -2212,7 +2271,37 @@ local function detail_final(run)
     return rows
 end
 
--- One node's own page: the numbers for that single blind.
+-- Shared pager for the two sections of a blind's own page. Prefix keeps the four G.FUNCS names
+-- apart; each section has its own page state so paging the shop does not move the hand list.
+local function node_pager_rows(state_key, page, pages, prefix)
+    local prev_func = "runarchive_" .. prefix .. "_prev"
+    local next_func = "runarchive_" .. prefix .. "_next"
+    G.FUNCS[prev_func] = function()
+        RunArchive[state_key] = math.max(1, (RunArchive[state_key] or 1) - 1)
+        reopen_detail_overlay()
+    end
+    G.FUNCS[next_func] = function()
+        RunArchive[state_key] = math.min(pages, (RunArchive[state_key] or 1) + 1)
+        reopen_detail_overlay()
+    end
+    return { n = G.UIT.R, config = { align = "cm", padding = 0.03 }, nodes = {
+        simple_button(loc("prev"), prev_func, page > 1 and G.C.BLUE or G.C.UI.BACKGROUND_INACTIVE, 1.2),
+        { n = G.UIT.C, config = { align = "cm", minw = 1.2, padding = 0.03 }, nodes = {
+            text_node(fill(loc("section_page"), page, pages), 0.22, secondary_colour(), true)
+        }},
+        simple_button(loc("next"), next_func, page < pages and G.C.BLUE or G.C.UI.BACKGROUND_INACTIVE, 1.2)
+    }}
+end
+
+local function node_section_title(label)
+    return { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = {
+        text_node(label, 0.29, label_colour(), true)
+    }}
+end
+
+-- One node's own page. Two sections: what happened during the blind, and what happened in the
+-- shop after it. Both are paged independently -- a long endless run can have 20 hands and a
+-- stack of shop actions in a single blind, and one screen will not hold all of them.
 local function node_detail_page(node)
     local rows = {}
     rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.05 }, nodes = {
@@ -2231,56 +2320,89 @@ local function node_detail_page(node)
         end
         rows[#rows + 1] = row_text(loc("node_hands"), table.concat(parts, "  "))
     end
-    -- Shop numbers only show when something actually happened; an empty shop prints nothing.
-    local shop = node.shop
-    if type(shop) == "table" then
-        local parts = {}
-        if (tonumber(shop.packs) or 0) > 0 then parts[#parts + 1] = loc("shop_packs") .. " " .. tostring(shop.packs) end
-        if (tonumber(shop.purchased) or 0) > 0 then parts[#parts + 1] = loc("shop_purchased") .. " " .. tostring(shop.purchased) end
-        if (tonumber(shop.rerolls) or 0) > 0 then parts[#parts + 1] = loc("shop_rerolls") .. " " .. tostring(shop.rerolls) end
-        if type(shop.vouchers) == "table" and #shop.vouchers > 0 then
-            local names = {}
-            for _, key in ipairs(shop.vouchers) do names[#names + 1] = localized_name(key, "Voucher", key) end
-            parts[#parts + 1] = loc("shop_vouchers") .. " " .. table.concat(names, ", ")
-        end
-        if #parts > 0 then rows[#rows + 1] = row_text(loc("shop"), table.concat(parts, "  ")) end
-        -- One line per item, with the action spelled out instead of a + / · mark: the window has no
-        -- room for a legend, and a dot could mean bought or used. What came out of a pack is
-        -- appended to that pack's line with an arrow instead of getting a line of its own.
-        if type(shop.items) == "table" then
-            for _, item in ipairs(shop.items) do
-                local verb, text
-                if item.kind == "skip" then
-                    verb, text = loc("event_skip"), ""
-                else
-                    text = localized_name(item.key, item.set, item.name)
-                    if item.kind == "buy" then
-                        verb = loc("event_buy")
-                    elseif item.kind == "sell" then
-                        verb = loc("event_sell")
-                    elseif item.kind == "redeem" then
-                        verb = loc("event_redeem")
-                    else
-                        verb = loc("event_use")
-                    end
-                end
-                if type(item.gained) == "table" and #item.gained > 0 then
-                    local names = {}
-                    for _, got in ipairs(item.gained) do
-                        names[#names + 1] = localized_name(got.key, got.set, got.name)
-                    end
-                    text = text .. "  → " .. loc("event_gain") .. " " .. table.concat(names, ", ")
-                end
-                rows[#rows + 1] = row_text("    " .. verb, text)
-            end
+
+    -- === during the blind === one line per play/discard, with the score it produced ===
+    local plays = node.hand_plays
+    if type(plays) ~= "table" then plays = {} end
+    rows[#rows + 1] = node_section_title(loc("phase_play"))
+    local play_pages = math.max(1, math.ceil(#plays / NODE_LIST_PAGE_SIZE))
+    RunArchive.play_page = math.max(1, math.min(RunArchive.play_page or 1, play_pages))
+    local pp = RunArchive.play_page
+    local ps = ((pp - 1) * NODE_LIST_PAGE_SIZE) + 1
+    local pe = math.min(#plays, ps + NODE_LIST_PAGE_SIZE - 1)
+    if pe < ps then
+        rows[#rows + 1] = row_text("", "-")
+    else
+        for i = ps, pe do
+            local h = plays[i]
+            local verb = h.kind == "discard" and loc("hand_discard") or loc("hand_play")
+            local text = localized_poker_hand(h.hand_key)
+            if type(h.chips) == "number" then text = text .. "  →  " .. number_text(h.chips) end
+            rows[#rows + 1] = row_text("    " .. tostring(i) .. ". " .. verb, text)
         end
     end
+    if play_pages > 1 then rows[#rows + 1] = node_pager_rows("play_page", pp, play_pages, "play") end
+
+    -- === after the blind, in the shop === totals first, then one line per action ===
+    local shop = node.shop
+    if type(shop) ~= "table" then shop = {} end
+    rows[#rows + 1] = node_section_title(loc("phase_shop"))
+    local parts = {}
+    if (tonumber(shop.packs) or 0) > 0 then parts[#parts + 1] = loc("shop_packs") .. " " .. tostring(shop.packs) end
+    if (tonumber(shop.purchased) or 0) > 0 then parts[#parts + 1] = loc("shop_purchased") .. " " .. tostring(shop.purchased) end
+    if (tonumber(shop.rerolls) or 0) > 0 then parts[#parts + 1] = loc("shop_rerolls") .. " " .. tostring(shop.rerolls) end
+    if type(shop.vouchers) == "table" and #shop.vouchers > 0 then
+        local names = {}
+        for _, key in ipairs(shop.vouchers) do names[#names + 1] = localized_name(key, "Voucher", key) end
+        parts[#parts + 1] = loc("shop_vouchers") .. " " .. table.concat(names, ", ")
+    end
+    if #parts > 0 then rows[#rows + 1] = row_text(loc("shop"), table.concat(parts, "  ")) end
+
+    local items = shop.items
+    if type(items) ~= "table" then items = {} end
+    local item_pages = math.max(1, math.ceil(#items / NODE_LIST_PAGE_SIZE))
+    RunArchive.item_page = math.max(1, math.min(RunArchive.item_page or 1, item_pages))
+    local ip = RunArchive.item_page
+    local starts = ((ip - 1) * NODE_LIST_PAGE_SIZE) + 1
+    local ends = math.min(#items, starts + NODE_LIST_PAGE_SIZE - 1)
+    if ends >= starts then
+        for i = starts, ends do
+            local item = items[i]
+            local verb, text
+            if item.kind == "skip" then
+                verb, text = loc("event_skip"), ""
+            else
+                text = localized_name(item.key, item.set, item.name)
+                if item.kind == "buy" then
+                    verb = loc("event_buy")
+                elseif item.kind == "sell" then
+                    verb = loc("event_sell")
+                elseif item.kind == "redeem" then
+                    verb = loc("event_redeem")
+                else
+                    verb = loc("event_use")
+                end
+            end
+            if type(item.gained) == "table" and #item.gained > 0 then
+                local names = {}
+                for _, got in ipairs(item.gained) do
+                    names[#names + 1] = localized_name(got.key, got.set, got.name)
+                end
+                text = text .. "  → " .. loc("event_gain") .. " " .. table.concat(names, ", ")
+            end
+            rows[#rows + 1] = row_text("    " .. verb, text)
+        end
+    end
+    if item_pages > 1 then rows[#rows + 1] = node_pager_rows("item_page", ip, item_pages, "item") end
+
     rows[#rows + 1] = row_text(loc("finished"), node.at or "-")
     return rows
 end
 
 G.FUNCS.runarchive_node_back = function()
     RunArchive.node_id = nil
+    RunArchive.play_page = 1
+    RunArchive.item_page = 1
     G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
 end
 
@@ -2314,6 +2436,8 @@ local function detail_nodes(run)
                 local func = "runarchive_open_node_" .. tostring(idx)
                 G.FUNCS[func] = function()
                     RunArchive.node_id = idx
+                    RunArchive.play_page = 1
+                    RunArchive.item_page = 1
                     G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
                 end
                 cells[#cells + 1] = simple_button(
@@ -2499,8 +2623,28 @@ function check_and_set_high_score(score, amt)
     if score == "hand" then
         local current = current_run_record()
         if current then
-            current.best_hand_score = math.max(tonumber(current.best_hand_score) or 0, tonumber(amt) or 0)
+            local n = tonumber(amt)
+            if n then
+                current.best_hand_score = math.max(tonumber(current.best_hand_score) or 0, n)
+            end
             current.updated_at = now_text()
+            -- Same call also carries the score of THIS hand (state_events.lua:1033 passes
+            -- hand_chips*mult). Scoring is blocking, so the last play without a score on the
+            -- current blind is the one that just finished. Discards never get one.
+            if n then
+                local nodes = current.nodes
+                if type(nodes) == "table" and #nodes > 0 then
+                    local plays = nodes[#nodes].hand_plays
+                    if type(plays) == "table" then
+                        for i = #plays, 1, -1 do
+                            if plays[i].kind == "play" and plays[i].chips == nil then
+                                plays[i].chips = math.floor(n)
+                                break
+                            end
+                        end
+                    end
+                end
+            end
         end
     end
     return original_check_and_set_high_score(score, amt)
@@ -2559,34 +2703,26 @@ if type(original_end_round) == "function" then
 end
 
 -- The shop sits between two blinds and new_round clears current_round at the end of it, so the
--- shop numbers have to be read before that reset happens.
+-- shop numbers have to be read before that reset happens. The new node is opened AFTER the
+-- original new_round, because that is when G.GAME.blind becomes the upcoming blind -- doing it
+-- before would stamp the previous blind's name onto the new node.
 local original_new_round = rawget(_G, "new_round")
 if type(original_new_round) == "function" then
     _G.new_round = function(...)
         local ok, err = pcall(capture_shop)
         if not ok then print("[BalatroRunArchive] shop capture failed: " .. tostring(err)) end
-        return original_new_round(...)
+        local result = original_new_round(...)
+        local ok2, err2 = pcall(begin_blind)
+        if not ok2 then print("[BalatroRunArchive] blind start failed: " .. tostring(err2)) end
+        return result
     end
 end
 
--- === per-hand recording: the off switch ===
--- Nothing in this block runs. To turn per-hand recording on, delete the opening --[[ line and the
--- closing ]] line below, then restart the game. Read this first:
---
--- 1. Sample BEFORE the original runs. Both handlers re-sort and then consume G.hand.highlighted
---    as part of playing the hand, and get_poker_hand_info reads exactly that list -- a post-hook
---    would see an empty selection and log no cards.
--- 2. There is no per-hand score in the record. G.GAME.chips only settles after the scoring
---    animation, so "how much did this hand score" has to be sampled again from a delayed event
---    and diffed. append_hand() does not even try, so hands[] holds the cards and the hand type
---    but not the chips.
--- 3. Cost, measured on an Ante-39 layout: 3,528 constants / 1.6 MB per run instead of
---    1,368 / 590 KB, and that turns a ~130 MB write total into ~360 MB over 117 blinds. It still
---    fits under the 65,536 constant ceiling, but it is the one change that makes the per-blind
---    full rewrite visible.
--- 4. The detail page has no third level to browse hands. node_detail_page() stops at the blind;
---    showing every hand would need another level beneath it.
---[[
+-- === per-hand recording ===
+-- Two hooks collect the finer view: the hand type and cards are sampled BEFORE the original
+-- handlers consume G.hand.highlighted, and the score is backfilled by check_and_set_high_score
+-- when the game finishes scoring. Vanilla calls that function once per hand with the final
+-- hand_chips*mult (state_events.lua:1033), so no delayed diffing is needed.
 local original_play_cards = G.FUNCS.play_cards_from_highlighted
 if type(original_play_cards) == "function" then
     G.FUNCS.play_cards_from_highlighted = function(e)
@@ -2604,5 +2740,6 @@ if type(original_discard_cards) == "function" then
         return original_discard_cards(e)
     end
 end
-]]
+
+
 
