@@ -24,7 +24,6 @@ local ARCHIVE_VERSION = 1
 -- 2000 而不是原版的 500：一局一个文件，500 这个数字只影响 index 的大小，不影响单局文件。
 -- 2000 局时 index 约 4 万个常量，离 LuaJIT 的 65,536 还有余量；再往上 index 自己就会撞墙。
 local MAX_RUNS = 2000
-local MAX_EVENTS = 80
 local MAX_HANDS = 100
 local MAX_FINAL_CARDS = 140
 local LIST_PAGE_SIZE = 5
@@ -936,7 +935,6 @@ local function create_new_run_record()
         blind_name = blind_name,
         blind_fallback = blind_fallback,
         best_hand_score = 0,
-        events = {},
         hands = {}
     }
 
@@ -980,28 +978,41 @@ local function in_pack_state()
         or state == states.STANDARD_PACK or state == states.BUFFOON_PACK
 end
 
+-- Every shop action is written straight onto the blind it belongs to. The rule is positional: a
+-- blind owns itself plus the shop that follows it, which is exactly nodes[#nodes] until the next
+-- capture_node() appends a new one. So the target is known the moment the action happens and
+-- nothing has to be buffered, sliced by a cursor, or re-mapped when an old event is trimmed.
+--
+-- Two consequences worth knowing:
+--   * A consumable used *during* a blind still lands on the previous node's shop, because the
+--     current blind has no node of its own yet. The buffered version behaved the same way.
+--   * If the run ends on the final blind, that blind's shop still keeps its items (the node
+--     exists by then), it only misses the packs / reroll / purchase totals, which capture_shop()
+--     would have filled at the start of the next blind.
 local function append_event(kind, card, extra)
     local current = ensure_current_run()
     if not current then return end
-    local blind_key, blind_name, blind_fallback = blind_data()
-    current.events = current.events or {}
-    current.events[#current.events + 1] = {
+    local nodes = current.nodes
+    if type(nodes) ~= "table" or #nodes == 0 then return end
+
+    local node = nodes[#nodes]
+    node.shop = node.shop or { packs = 0, purchased = 0, rerolls = 0, vouchers = {} }
+    node.shop.items = node.shop.items or {}
+
+    local data = card and card_data(card) or nil
+    local entry = {
         kind = kind,
-        card = card and card_data(card) or nil,
-        extra = extra,
-        ante = current_ante(),
-        round = current_round(),
-        blind_key = blind_key,
-        blind_name = blind_name,
-        blind_fallback = blind_fallback,
-        at = now_text()
+        name = (data and data.fallback) or (data and data.key) or "?",
+        key = data and data.key,
+        set = data and data.set
     }
-    -- Count the entries trim_list just dropped, so the shop cursor can still be mapped back onto
-    -- the array after old events fall off the front. Without this the cursor slowly turns into an
-    -- index past the end and capture_shop silently records an empty shop.
-    local dropped = trim_list(current.events, MAX_EVENTS)
-    if dropped > 0 then
-        current._event_dropped = (tonumber(current._event_dropped) or 0) + dropped
+    -- What came out of a pack belongs on that pack's line, not on a line of its own.
+    local last = node.shop.items[#node.shop.items]
+    if kind == "gain" and last and last.kind == "use" then
+        last.gained = last.gained or {}
+        last.gained[#last.gained + 1] = entry
+    else
+        node.shop.items[#node.shop.items + 1] = entry
     end
     current.updated_at = now_text()
 end
@@ -1181,10 +1192,9 @@ local function capture_node()
     local key, name, fallback = blind_data()
     local round_state = G.GAME.current_round or {}
     local slot = blind_slot()
-    -- Everything logged from here on belongs to the shop that follows this blind. The cursor is an
-    -- absolute serial number (trimmed-away events included), because the events array itself is a
-    -- sliding window of the last MAX_EVENTS entries and its indices shift underneath us.
-    current._event_cursor = (tonumber(current._event_dropped) or 0) + #(current.events or {}) + 1
+    -- The node opens with an empty shop: everything the player does before the next blind starts
+    -- is appended to it directly (see append_event), so a run that ends here still keeps its
+    -- final shop, and there is no cursor to keep in sync with anything.
     current.nodes = current.nodes or {}
     current.nodes[#current.nodes + 1] = {
         ante = ante,
@@ -1198,21 +1208,29 @@ local function capture_node()
         hands_left = tonumber(round_state.hands_left) or 0,
         discards_left = tonumber(round_state.discards_left) or 0,
         hands = hands,
+        shop = { packs = 0, purchased = 0, rerolls = 0, vouchers = {}, items = {} },
         at = now_text()
     }
     upsert_run(current, true)
 end
 
--- What happened in the shop between two blinds: packs opened, cards bought, rerolls spent,
--- vouchers claimed. new_round() clears current_round.used_packs, so this must run before it, and
--- the counters are diffs because round_scores accumulate across the whole run.
+-- The shop totals between two blinds: packs opened, cards bought, rerolls spent, vouchers claimed.
+-- The items themselves are already on the node (append_event puts them there as they happen), so
+-- this only fills in the four counters. new_round() clears current_round.used_packs, so it has to
+-- run before that, and the counters are diffs because round_scores accumulate across the run.
 local function capture_shop()
     local current = current_run_record()
     if not current or not G or not G.GAME then return end
     local nodes = current.nodes
     if type(nodes) ~= "table" or #nodes == 0 then return end
     local node = nodes[#nodes]
-    if node.shop then return end
+    local shop = node.shop
+    if type(shop) ~= "table" then
+        shop = {}
+        node.shop = shop
+    end
+    shop.items = shop.items or {}
+    if shop.finalized then return end
 
     local packs = 0
     local round_state = G.GAME.current_round or {}
@@ -1235,43 +1253,13 @@ local function capture_shop()
         if not known[key] then fresh[#fresh + 1] = key end
     end
 
-    -- What the player actually bought or used between this blind and the next: every event logged
-    -- after capture_node stamped the cursor. The cursor is absolute, so shift it back by the number
-    -- of entries that have since been trimmed off the front. If the cursor itself was trimmed it
-    -- means this shop produced more than MAX_EVENTS entries, in which case everything still in the
-    -- array belongs to this shop and scanning from 1 is correct.
-    local items = {}
-    local events = current.events or {}
-    local from = math.max(1,
-        (tonumber(current._event_cursor) or 1) - (tonumber(current._event_dropped) or 0))
-    for i = from, #events do
-        local ev = events[i]
-        if ev and ev.kind then
-            local card = ev.card or {}
-            local entry = {
-                kind = ev.kind,
-                name = card.fallback or card.key or "?",
-                key = card.key,
-                set = card.set
-            }
-            -- What came out of a pack belongs on that pack's line, not on a line of its own.
-            local last = items[#items]
-            if ev.kind == "gain" and last and last.kind == "use" then
-                last.gained = last.gained or {}
-                last.gained[#last.gained + 1] = entry
-            else
-                items[#items + 1] = entry
-            end
-        end
-    end
-
-    node.shop = {
-        packs = packs,
-        purchased = math.max(0, purchased - prev_purchased),
-        rerolls = math.max(0, rerolls - prev_rerolls),
-        vouchers = fresh,
-        items = items
-    }
+    -- What the player actually bought or used between this blind and the next is already sitting
+    -- in shop.items -- append_event wrote it there. Only the counters are computed here.
+    shop.packs = packs
+    shop.purchased = math.max(0, purchased - prev_purchased)
+    shop.rerolls = math.max(0, rerolls - prev_rerolls)
+    shop.vouchers = fresh
+    shop.finalized = true
     current.last_rerolls = rerolls
     current.last_purchased = purchased
     current.last_vouchers = {}

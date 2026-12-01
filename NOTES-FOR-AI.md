@@ -70,6 +70,7 @@ for k, v in pairs(STR_UNPACK(info)) do
 | `G.FUNCS.skip_booster` | 按钮回调 | `skip` |
 | `G.FUNCS.buy_from_shop` | 按钮回调 | `buy` |
 | `G.FUNCS.sell_card` | 按钮回调 | `sell` |
+| `create_card` | 全局函数 | 塔罗生成物 → `gain` |
 | `Game:update` | 方法 | `check_win_checkpoint()` |
 | `create_UIBox_win` | 全局函数 | 兜底 `finalize_run("win")` |
 | `Game:update_game_over` | 方法 | `finalize_run("loss" / "endless_loss")` |
@@ -136,8 +137,17 @@ nodes = {{
              items = {{kind, name, key, set, gained = {{...}}}}},
     at = "2026-12-01 14:21"
 }}
-final_jokers / final_deck / vouchers / events = {{kind, card, ante, round, blind_key, at}}
+final_jokers / final_deck / vouchers
 ```
+
+**归属规则**：一个盲注 = 这个盲注本身 + 它后面的商店，直到下一个盲注出现。操作发生时
+`nodes[#nodes]` 就是目标，`append_event()` 直接把精简的 item 写进它的 `shop.items`，
+不再有全局的 `events` 缓冲。删掉中间层后真实 24 注局从 298 KB 降到 149 KB（-50%），
+`_event_cursor` / `_event_dropped` / `MAX_EVENTS` 那套游标映射也一起消失。
+
+`capture_shop()` 因此只负责那四个汇总数字（packs / purchased / rerolls / vouchers），
+用 `shop.finalized` 防重入。最后一注之后没有下一次 `new_round`，所以那家店的 **items 能记下**，
+但汇总数字会是 0。
 
 `result` 取值：`win` / `loss` / `endless_loss` / `abandoned` / `in_progress`。
 `abandoned` 是「结果未知」：不计胜负，但 `compute_stats()` 里会让 `current_streak` 归零。
@@ -186,22 +196,24 @@ LuaJIT 每个 chunk 的常量表上限是 65,536，超了 `load()` 返回 nil、
 
 | 场景 | 唯一常量 | 占上限 | 文件字节 |
 |---|---|---|---|
-| 真实 24 注局（ante 8） | 991 | 1.5% | 298 KB |
-| 满配构造：117 注 + 80 事件 + 140 张牌 + 40 小丑 + 20 消耗品，每个取值都不同 | 1,368 | 2.1% | 590 KB |
-| 同上再加 hands 100 条 × 5 张高亮牌（hands 未启用，见下） | 3,528 | 5.4% | 1.6 MB |
+| 真实 24 注局（ante 8） | 736 | 1.1% | 149 KB |
+| 满配构造：117 注 + 140 张牌 + 40 小丑 + 20 消耗品，每个取值都不同 | 1,283 | 2.0% | 441 KB |
+| 同上再加 hands 100 条 × 5 张高亮牌（hands 未启用，见下） | 3,445 | 5.3% | 1.47 MB |
 
 常量表按**值**去重：`card_state` 里的字段名（`save_fields`、`nominal`、`sprite_facing` …）
 整份文件只占一个槽，第 N 张牌只贡献它独有的值。所以"牌变多"不等于"常量变多"。
-余量 48 倍，无尽打到 ante 39 也碰不到顶。
+余量 19 倍，无尽打到 ante 39 也碰不到顶。
 
-### 会增长的是字节，而且被四个上限锁死
+### 会增长的是字节，而且被上限锁死
 
-`MAX_EVENTS = 80`、`MAX_FINAL_CARDS = 140`、小丑 40、消耗品 20。
-注数只增加 `nodes`（每注约 300 B），117 注合计多 40 KB。文件大小不随注数线性膨胀。
+`MAX_FINAL_CARDS = 140`、小丑 40、消耗品 20。注数只增加 `nodes`（每注约 300 B）和它自己的
+`shop.items`（每条约 80 B），117 注合计多几十 KB。
+`shop.items` 没有条数上限：实测每 1,000 条约 87 KB / 2,006 常量，撞 65,536 要约 32,700 条，
+而 Ante 39 封顶只有 117 注，每注就算买 30 件也到不了 3,510 条——**原版里不可能触顶**。
 
 ### 写放大
 
-`capture_node` 和 `capture_shop` 各做一次全量重写。117 注约 234 次 × 500 KB ≈ 130 MB/局，
+`capture_node` 和 `capture_shop` 各做一次全量重写。117 注约 234 次 × 440 KB ≈ 103 MB/局，
 单次"编码 + 落盘"估计 5–10 ms。**这个耗时是估的，没有实测**——按 LuaJIT 拼接约一万个值
 加一次 500 KB 写入推算，真要确认得在 `save_archive` 前后打时间戳。
 
