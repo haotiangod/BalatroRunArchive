@@ -1006,6 +1006,33 @@ local function append_event(kind, card, extra)
     current.updated_at = now_text()
 end
 
+-- === tarot spawn: Judgement / The Soul / Emperor / High Priestess / The Fool ===
+-- Read straight out of vanilla card.lua: every one of these spawns through create_card(), inside a
+-- delayed E_MANAGER event (delay 0.4), and each call carries its own key_append:
+--   Judgement 'jud' | The Soul 'sou' | Emperor 'emp' | High Priestess 'pri' | The Fool 'fool'
+-- That is a far better hook than watching the area and diffing it: the argument names the source,
+-- so nothing else can be caught by accident, and the card handed back is the real object (already
+-- add_to_deck()'d and emplaced by the time the event returns).
+-- The Empress is NOT in this list on purpose: it does not spawn anything, it adds Mult to two
+-- cards. The planet maker is The High Priestess.
+local SPAWN_KEY_APPEND = { jud = true, sou = true, emp = true, pri = true, fool = true }
+
+-- Forwarded through "..." on purpose: vanilla's signature is
+-- create_card(_type, area, legendary, _rarity, skip_materialize, soulable, forced_key, key_append)
+-- and key_append is the 8th positional argument. Taking it with select() means an extra argument
+-- added upstream later cannot shift it.
+local original_create_card = create_card
+if type(original_create_card) == "function" then
+    create_card = function(...)
+        local card = original_create_card(...)
+        local key_append = select(8, ...)
+        if card and key_append and SPAWN_KEY_APPEND[key_append] then
+            append_event("gain", card)
+        end
+        return card
+    end
+end
+
 local function highlighted_cards()
     local cards = {}
     if not G or not G.hand or type(G.hand.highlighted) ~= "table" then return cards end

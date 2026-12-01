@@ -74,6 +74,43 @@ for k, v in pairs(STR_UNPACK(info)) do
 | `create_UIBox_win` | 全局函数 | 兜底 `finalize_run("win")` |
 | `Game:update_game_over` | 方法 | `finalize_run("loss" / "endless_loss")` |
 
+### 塔罗生成物：hook `create_card`，按 `key_append` 认人
+
+审判 / 灵魂 / 皇帝 / 女祭司 / 愚者都在 `use_card` **返回之后**才把卡放进区域（`card.lua` 里是
+`G.E_MANAGER` 的延迟事件，`delay = 0.4`）。看起来没法在 `use_card` 里拿到，但它们全部走同一个
+函数 `create_card()`，而且原版给每次调用都带了不同的 `key_append`（第 8 个位置参数）：
+
+| 塔罗 | 中文 | `key_append` | 生成到 |
+|---|---|---|---|
+| `c_judgement` | 审判 | `jud` | `G.jokers` |
+| `c_soul` | 灵魂 | `sou` | `G.jokers`（传奇） |
+| `c_emperor` | 皇帝 | `emp` | `G.consumeables`（塔罗 ×2） |
+| `c_high_priestess` | 女祭司 | `pri` | `G.consumeables`（星球 ×2） |
+| `c_fool` | 愚者 | `fool` | `G.consumeables`（复制上一张） |
+
+这五个串在整个 `Balatro.exe` 的 Lua 源码里**各只出现一次**（已全量核对），所以按
+`select(8, ...)` 判断即可，不会误伤别的卡：
+
+```lua
+local original_create_card = create_card
+create_card = function(...)
+    local card = original_create_card(...)
+    local key_append = select(8, ...)
+    if card and key_append and SPAWN_KEY_APPEND[key_append] then append_event("gain", card) end
+    return card
+end
+```
+
+三个容易搞错的地方：
+
+1. **女皇 `The Empress` 不在这张表里**——它不生成卡，只给两张牌加 Mult。生成星球的是**女祭司**
+   `The High Priestess`，不是女皇。
+2. **愚者也是 `create_card`，不是 `copy_card`**（`forced_key = G.GAME.last_tarot_planet`），所以不需要
+   第二个 hook。
+3. **只包 `create_card`、不碰 `SMODS.add_card`**，就不存在重复记录——`add_card` 内部调 `create_card`
+   时只被记一次。`SMODS.currently_used_consumable` 在这里没用，它在 `Card:use_consumeable` 的同步栈
+   内才有效，异步生成时早被清成 nil。
+
 ### 三个必须注意的时序
 
 1. **`capture_node` 必须在 `end_round` 本体之前跑**。`end_round` 把自己的逻辑丢进 `G.E_MANAGER:add_event`（`delay = 0.2`），而 `G.GAME.hands[].played_this_round` 会在**下一轮开始时**被清零。在 `end_round` 调用点采集，拿到的正好是这一轮。
