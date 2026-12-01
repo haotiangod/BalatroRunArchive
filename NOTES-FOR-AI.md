@@ -214,9 +214,16 @@ LuaJIT 每个 chunk 的常量表上限是 65,536，超了 `load()` 返回 nil、
 
 ### hands 是预留的，当前没有调用点
 
-`append_hand()` / `highlighted_cards()` 有定义、**没有任何调用**，`MAX_HANDS = 100` 是预留，
-实测存档里 `hands` 全是 0 条。一旦接上钩子，100 条 × 5 张高亮牌的完整快照会让单局涨到
-3,528 常量 / 1.6 MB，写放大变成 360 MB/局、单次 15–30 ms。接钩子之前先做上面第 1 或第 2 条。
+`append_hand()` / `highlighted_cards()` 有定义、**没有任何调用**（全文各只有一处出现，就是它们自己的定义），
+`MAX_HANDS = 100` 是预留，实测存档里 `hands` 全是 0 条。统计口径是「每注打了哪些牌型」——
+来自 `capture_node()` 读 `G.GAME.hands[key].played_this_round`——不是每一手的具体牌。
+
+**正确的挂点在文件末尾的块注释里**：`G.FUNCS.play_cards_from_highlighted` 和
+`G.FUNCS.discard_cards_from_highlighted`，去掉那对 `--[[` / `]]` 就能启用。三个前提：
+① 必须在原函数**之前**采样，两个 handler 都会重排并消耗 `G.hand.highlighted`；
+② 记录里**没有每手得分**，`G.GAME.chips` 要等结算动画结束才定，得在延迟事件里再取一次差分；
+③ 启用后单局涨到 3,528 常量 / 1.6 MB，写放大 360 MB/局、单次 15–30 ms，
+接钩子之前先做上面第 1 或第 2 条（节流 / 降级）。
 
 ### 读失败时的行为（不要破坏）
 

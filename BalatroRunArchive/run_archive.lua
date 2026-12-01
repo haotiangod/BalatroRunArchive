@@ -1042,6 +1042,18 @@ local function highlighted_cards()
     return cards
 end
 
+-- === per-hand recording: off by default ===
+-- Everything below is dead on purpose. Nothing calls append_hand(), so `hands` stays an empty
+-- table in every run file (verified: append_hand has exactly one occurrence in this file, its own
+-- definition). The stats the archive actually shows come from a different source -- the per-node
+-- "which poker hands were played in this blind" list, built by capture_node() from
+-- G.GAME.hands[key].played_this_round. That is the intended granularity: hand types per blind,
+-- not every individual hand.
+--
+-- The hooks that would turn it on live at the bottom of this file, inside a block comment. Read
+-- that block before enabling: recording every hand is roughly a 5x bigger run file and a 3x
+-- bigger write per blind (measured: 3,528 constants / 1.6 MB vs 1,368 / 590 KB at Ante 39), and
+-- the UI has no third level to show them yet.
 local function append_hand(kind)
     local current = ensure_current_run()
     if not current then return end
@@ -2568,3 +2580,41 @@ if type(original_new_round) == "function" then
         return original_new_round(...)
     end
 end
+
+-- === per-hand recording: the off switch ===
+-- Nothing in this block runs. To turn per-hand recording on, delete the opening --[[ line and the
+-- closing ]] line below, then restart the game. Read this first:
+--
+-- 1. Sample BEFORE the original runs. Both handlers re-sort and then consume G.hand.highlighted
+--    as part of playing the hand, and get_poker_hand_info reads exactly that list -- a post-hook
+--    would see an empty selection and log no cards.
+-- 2. There is no per-hand score in the record. G.GAME.chips only settles after the scoring
+--    animation, so "how much did this hand score" has to be sampled again from a delayed event
+--    and diffed. append_hand() does not even try, so hands[] holds the cards and the hand type
+--    but not the chips.
+-- 3. Cost, measured on an Ante-39 layout: 3,528 constants / 1.6 MB per run instead of
+--    1,368 / 590 KB, and that turns a ~130 MB write total into ~360 MB over 117 blinds. It still
+--    fits under the 65,536 constant ceiling, but it is the one change that makes the per-blind
+--    full rewrite visible.
+-- 4. The detail page has no third level to browse hands. node_detail_page() stops at the blind;
+--    showing every hand would need another level beneath it.
+--[[
+local original_play_cards = G.FUNCS.play_cards_from_highlighted
+if type(original_play_cards) == "function" then
+    G.FUNCS.play_cards_from_highlighted = function(e)
+        local ok, err = pcall(append_hand, "play")
+        if not ok then print("[BalatroRunArchive] hand capture failed: " .. tostring(err)) end
+        return original_play_cards(e)
+    end
+end
+
+local original_discard_cards = G.FUNCS.discard_cards_from_highlighted
+if type(original_discard_cards) == "function" then
+    G.FUNCS.discard_cards_from_highlighted = function(e)
+        local ok, err = pcall(append_hand, "discard")
+        if not ok then print("[BalatroRunArchive] discard capture failed: " .. tostring(err)) end
+        return original_discard_cards(e)
+    end
+end
+]]
+
