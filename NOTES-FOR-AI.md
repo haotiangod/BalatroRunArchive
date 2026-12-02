@@ -288,3 +288,24 @@ LuaJIT 每个 chunk 的常量表上限是 65,536，超了 `load()` 返回 nil、
 读回来是 **nil**：那一注得分显示 `-`，最高分统计掉到 0。不崩，静默丢值，常规对局到不了这个量级。
 真要修：inf 写 `(1/0)`、-inf 写 `(-1/0)`，读回来还是 inf。
 
+### 存档按存档位分目录
+
+`G.SETTINGS.profile` 是 1 / 2 / 3，账本放在 `comfort-run-history/p<slot>/`，`data_dir()` /
+`index_file()` / `runs_dir()` 都从这里取。`archive_cache` 记住当前 slot，切档时清空并重置
+`RunArchive.current / detail_id / node_id / list_page`，否则会把上一档的对局带过来。老版本
+把数据写在 `comfort-run-history/` 根下，升级后需要搬到 `p<slot>/`。
+
+### 钩子包装必须原样转发参数
+
+`G.FUNCS.discard_cards_from_highlighted` 的原版签名是 `(e, hook)`。`hook = true` 表示这是
+The Hook boss 的强制弃牌，原版会跳过 `ease_discard(-1)` 和 `G.STATE = DRAW_TO_HAND`。只写
+`function(e)` 并把 `hook` 丢掉，会让强制弃牌扣玩家的弃牌次数、把状态机切到 DRAW_TO_HAND，
+出牌结算走不完，表现为「分数够了但过不去、卡组上移、没有结算动画」。
+`dev-tools/hook_signature_check.py` 会扫出这类丢参。
+
+### 分页与筛选
+
+盲注详情页按整页 14 行分页（`NODE_DETAIL_PAGE_ROWS`），段内不再单独翻页。对局列表页有
+首页 / 末页 / 跳转；跳转是 10 个页码一行的网格（`page_jump_rows`），展开时列表隐藏。筛选
+（结果 / 卡组 / 难度 / 排序）改成点击展开 2 列选项（`RunArchive.filter_open`），不再是点击
+循环。

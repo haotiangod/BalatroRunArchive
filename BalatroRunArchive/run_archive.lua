@@ -22,6 +22,7 @@ RunArchive.play_item_page = RunArchive.play_item_page or 1
 RunArchive.node_detail_page = RunArchive.node_detail_page or 1
 RunArchive.hand_list = RunArchive.hand_list or false
 RunArchive.hand_page = RunArchive.hand_page or 1
+RunArchive.page_jump = RunArchive.page_jump or false
 RunArchive.final_pages = RunArchive.final_pages or {}
 
 local ARCHIVE_KEY = "balatro_run_archive"
@@ -120,6 +121,9 @@ local text = {
         history = "History",
         prev = "Prev",
         next = "Next",
+        first_page = "First",
+        last_page = "Last",
+        jump = "Go to",
         page = "Page ",
         win = "Win",
         loss = "Loss",
@@ -224,6 +228,9 @@ local text = {
         history = "历史记录",
         prev = "上一页",
         next = "下一页",
+        first_page = "首页",
+        last_page = "末页",
+        jump = "跳转",
         page = "第 ",
         win = "胜利",
         loss = "失败",
@@ -328,6 +335,9 @@ local text = {
         history = "歷史記錄",
         prev = "上一頁",
         next = "下一頁",
+        first_page = "首頁",
+        last_page = "末頁",
+        jump = "跳轉",
         page = "第 ",
         win = "勝利",
         loss = "失敗",
@@ -561,9 +571,28 @@ end
 -- Comfort Pack kept every run inside the profile. At 58 runs that was a 14.5 MB Lua chunk, past
 -- LuaJIT's 65,536-constant ceiling, so load_profile returned nil and the game crashed on start.
 -- One run is about 13k constants, so one file per run keeps every chunk small.
-local DATA_DIR = "comfort-run-history"
-local INDEX_FILE = DATA_DIR .. "/index.lua"
-local RUNS_DIR = DATA_DIR .. "/runs"
+-- One archive per profile slot. The game has three save slots (G.SETTINGS.profile), and players
+-- use them for different things -- a replay slot, an endless slot, a normal-seed slot. Keeping
+-- them in one list mixed all three together, so the archive now lives under p1 / p2 / p3 and
+-- follows whichever slot is active.
+local ARCHIVE_ROOT = "comfort-run-history"
+
+local function profile_slot()
+    local slot = G and G.SETTINGS and G.SETTINGS.profile
+    return tostring(slot or 1)
+end
+
+local function data_dir()
+    return ARCHIVE_ROOT .. "/p" .. profile_slot()
+end
+
+local function index_file()
+    return data_dir() .. "/index.lua"
+end
+
+local function runs_dir()
+    return data_dir() .. "/runs"
+end
 local compile = loadstring or load
 
 -- The fields the list, the filters and compute_stats read; everything else stays in the run file.
@@ -631,10 +660,20 @@ local function read_lua(path)
 end
 
 local archive_cache = nil
+local archive_cache_slot = nil
 
 local function archive()
-    if archive_cache then return archive_cache end
-    local data = read_lua(INDEX_FILE)
+    local slot = profile_slot()
+    if archive_cache and archive_cache_slot == slot then return archive_cache end
+    -- The slot changed (P1 -> P2), so anything that pointed into the old archive has to go.
+    if archive_cache_slot ~= nil and archive_cache_slot ~= slot then
+        RunArchive.current = nil
+        RunArchive.detail_id = nil
+        RunArchive.list_page = 1
+        RunArchive.node_id = nil
+    end
+    archive_cache_slot = slot
+    local data = read_lua(index_file())
     if type(data) ~= "table" or type(data.runs) ~= "table" then
         data = { version = ARCHIVE_VERSION, next_id = 1, runs = {} }
     end
@@ -646,7 +685,7 @@ local function archive()
 end
 
 local function run_path(id)
-    return string.format("%s/%s.lua", RUNS_DIR, tostring(id))
+    return string.format("%s/%s.lua", runs_dir(), tostring(id))
 end
 
 -- A run read from the index carries only the summary fields; the detail screen needs the record.
@@ -661,7 +700,7 @@ end
 local function save_archive()
     local a = archive_cache
     if not a then return end
-    love.filesystem.createDirectory(RUNS_DIR)
+    love.filesystem.createDirectory(runs_dir())
     local summaries = {}
     for _, run in ipairs(a.runs) do
         if not run._summary then
@@ -672,7 +711,7 @@ local function save_archive()
         for _, key in ipairs(SUMMARY_FIELDS) do s[key] = run[key] end
         summaries[#summaries + 1] = s
     end
-    write_lua(INDEX_FILE, { version = a.version, next_id = a.next_id, runs = summaries })
+    write_lua(index_file(), { version = a.version, next_id = a.next_id, runs = summaries })
 end
 
 local function clear_archive()
@@ -1063,10 +1102,33 @@ local function append_event(kind, card, extra)
     if kind == "use" and last and last.kind == "use" and last.set == "Booster" then
         phase = last.phase or phase
     end
-    if kind == "gain" and extra ~= "tag" and last and last.kind == "use" then
-        entry.phase = last.phase or phase
-        last.gained = last.gained or {}
-        last.gained[#last.gained + 1] = entry
+    if kind == "gain" and extra ~= "tag" then
+        -- Two sources, two targets. "pack" is a card taken out of an opened pack: it belongs to
+        -- the nearest Booster row, skipping any "use" row the same pack produced (a consumable
+        -- spent inside the pack is listed between them). "spawn" is what a card creates when it is
+        -- used (Emperor -> tarots, Judgement -> Joker, Soul -> legendary): it belongs to the
+        -- nearest use row. Without this split the second card of a Mega pack was filed under the
+        -- first card's "use" row.
+        local target = nil
+        if extra == "pack" then
+            for i = #node.shop.items, 1, -1 do
+                local item = node.shop.items[i]
+                if item.kind == "use" and item.set == "Booster" then
+                    target = item
+                    break
+                end
+            end
+        elseif last and last.kind == "use" then
+            target = last
+        end
+        if target then
+            entry.phase = target.phase or phase
+            target.gained = target.gained or {}
+            target.gained[#target.gained + 1] = entry
+        else
+            entry.phase = phase
+            node.shop.items[#node.shop.items + 1] = entry
+        end
     elseif kind == "skip" and last and last.kind == "use" and last.set == "Booster" then
         -- Skipping closes the pack that is already on the list, so hang the result on that row:
         -- it renders as "Jumbo Buffoon Pack -> Skipped" and inherits the pack's shop phase. As a
@@ -1112,7 +1174,7 @@ if type(original_create_card) == "function" then
         local key_append = select(8, ...)
         if card and key_append then
             if SPAWN_KEY_APPEND[key_append] then
-                append_event("gain", card)
+                append_event("gain", card, "spawn")
             elseif TAG_JOKER_KEY_APPEND[key_append] then
                 -- Independent row: it comes from a tag, not from the pack / card that happens to
                 -- sit right above it on the list.
@@ -1914,7 +1976,7 @@ local function row_text(left, right, scale)
     }}
 end
 
-function simple_button(label, button, colour, minw, scale)
+function simple_button(label, button, colour, minw, scale, id, ref_value)
     return { n = G.UIT.C, config = {
         align = "cm",
         padding = 0.05,
@@ -1923,6 +1985,8 @@ function simple_button(label, button, colour, minw, scale)
         shadow = true,
         colour = colour or G.C.BLUE,
         button = button,
+        id = id,
+        ref_value = ref_value,
         minw = minw or 1.25,
         minh = 0.45
     }, nodes = {
@@ -2116,15 +2180,64 @@ G.FUNCS.runarchive_next_page = function()
     reopen_archive()
 end
 
+G.FUNCS.runarchive_first_page = function()
+    RunArchive.list_page = 1
+    clamp_page()
+    reopen_archive()
+end
+
+G.FUNCS.runarchive_last_page = function()
+    RunArchive.list_page = page_count()
+    clamp_page()
+    reopen_archive()
+end
+
+-- Jump-to-page panel: shows one button per page, 10 per row, current page in green.
+local function page_jump_rows(rows, pages, page)
+    local nodes = {}
+    for n = 1, pages do
+        nodes[#nodes + 1] = simple_button(tostring(n), "runarchive_jump_page",
+            n == page and G.C.GREEN or G.C.BLUE, 1.0, nil, tostring(n))
+        if #nodes == 10 then
+            rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.03 }, nodes = nodes }
+            nodes = {}
+        end
+    end
+    if #nodes > 0 then
+        rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.03 }, nodes = nodes }
+    end
+    rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.05 }, nodes = {
+        simple_button(loc("back"), "runarchive_toggle_page_jump", G.C.UI.BACKGROUND_INACTIVE, 1.4)
+    }}
+end
+
+G.FUNCS.runarchive_toggle_page_jump = function()
+    RunArchive.page_jump = not RunArchive.page_jump
+    RunArchive.filter_open = nil
+    reopen_archive()
+end
+
+G.FUNCS.runarchive_jump_page = function(e)
+    local n = tonumber(e and e.config and e.config.id)
+    if n then RunArchive.list_page = n end
+    RunArchive.page_jump = false
+    clamp_page()
+    reopen_archive()
+end
+
 G.FUNCS.runarchive_tab_runs = function()
     RunArchive.archive_tab = "runs"
     RunArchive.confirm_clear = false
+    RunArchive.filter_open = nil
+    RunArchive.page_jump = false
     reopen_archive()
 end
 
 G.FUNCS.runarchive_tab_stats = function()
     RunArchive.archive_tab = "stats"
     RunArchive.confirm_clear = false
+    RunArchive.filter_open = nil
+    RunArchive.page_jump = false
     reopen_archive()
 end
 
@@ -2214,8 +2327,54 @@ local function archive_tab_button(label, tab)
     return simple_button(label, func, RunArchive.archive_tab == tab and G.C.GREEN or G.C.BLUE, 1.6)
 end
 
-local function filter_button(label, value, func, minw)
-    return simple_button(label .. ": " .. tostring(value or loc("all")), func, G.C.BLUE, minw or 2.45)
+local function filter_button(label, value, func, minw, id)
+    return simple_button(label .. ": " .. tostring(value or loc("all")), func, G.C.BLUE, minw or 2.45,
+        is_chinese_language() and 0.27 or 0.24, id)
+end
+
+-- Dropdown state: which filter's option list is open, if any. Clicking the same filter button
+-- again closes it, and picking an option closes it and applies the value.
+local function filter_options(kind, runs)
+    local out = {}
+    if kind == "result" then
+        for _, value in ipairs(result_filter_order) do out[#out + 1] = { value = value, label = filter_result_label(value) } end
+    elseif kind == "deck" then
+        out = deck_filter_options(runs)
+    elseif kind == "stake" then
+        out = stake_filter_options(runs)
+    else
+        for _, value in ipairs(sort_order) do out[#out + 1] = { value = value, label = sort_label(value) } end
+    end
+    return out
+end
+
+local function current_filter_value(kind)
+    if kind == "result" then return RunArchive.filter_result or "all" end
+    if kind == "deck" then return RunArchive.filter_deck or "all" end
+    if kind == "stake" then return RunArchive.filter_stake or "all" end
+    return RunArchive.sort_mode or "newest"
+end
+
+G.FUNCS.runarchive_open_filter = function(e)
+    local kind = e and e.config and e.config.id
+    if not kind then return end
+    RunArchive.filter_open = (RunArchive.filter_open == kind) and nil or kind
+    RunArchive.page_jump = false
+    reopen_archive()
+end
+
+G.FUNCS.runarchive_pick_filter = function(e)
+    local kind = e and e.config and e.config.id
+    local value = e and e.config and e.config.ref_value
+    if not kind or not value then return end
+    if kind == "result" then RunArchive.filter_result = value
+    elseif kind == "deck" then RunArchive.filter_deck = value
+    elseif kind == "stake" then RunArchive.filter_stake = value
+    else RunArchive.sort_mode = value end
+    RunArchive.filter_open = nil
+    RunArchive.page_jump = false
+    RunArchive.list_page = 1
+    reopen_archive()
 end
 
 local function stats_line(label, value)
@@ -2277,13 +2436,34 @@ function create_UIBox_run_archive()
         for _, row in ipairs(create_stats_rows(stats)) do rows[#rows + 1] = row end
     else
         rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = {
-            filter_button(loc("filter_result"), filter_result_label(RunArchive.filter_result), "runarchive_cycle_result", 2.35),
-            filter_button(loc("filter_deck"), option_label(deck_options, RunArchive.filter_deck), "runarchive_cycle_deck", 2.85),
-            filter_button(loc("filter_stake"), option_label(stake_options, RunArchive.filter_stake), "runarchive_cycle_stake", 2.35),
-            filter_button(loc("sort"), sort_label(RunArchive.sort_mode), "runarchive_cycle_sort", 2.45)
+            filter_button(loc("filter_result"), filter_result_label(RunArchive.filter_result), "runarchive_open_filter", 2.35, "result"),
+            filter_button(loc("filter_deck"), option_label(deck_options, RunArchive.filter_deck), "runarchive_open_filter", 2.85, "deck"),
+            filter_button(loc("filter_stake"), option_label(stake_options, RunArchive.filter_stake), "runarchive_open_filter", 2.35, "stake"),
+            filter_button(loc("sort"), sort_label(RunArchive.sort_mode), "runarchive_open_filter", 2.45, "sort")
         }}
 
-        if #runs == 0 then
+        if RunArchive.filter_open then
+            -- Dropdown: two columns of options, the current one in green. The run list and its
+            -- pager are hidden while this is open, so a 15-deck list never pushes them off screen.
+            local kind = RunArchive.filter_open
+            local options = filter_options(kind, all_runs)
+            local picked = current_filter_value(kind)
+            for i = 1, #options, 2 do
+                local nodes = {}
+                for j = i, math.min(#options, i + 1) do
+                    local opt = options[j]
+                    nodes[#nodes + 1] = simple_button(opt.label, "runarchive_pick_filter",
+                        opt.value == picked and G.C.GREEN or G.C.BLUE, 3.5,
+                        is_chinese_language() and 0.26 or 0.23, kind, opt.value)
+                end
+                rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.03 }, nodes = nodes }
+            end
+            rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.05 }, nodes = {
+                simple_button(loc("back"), "runarchive_open_filter", G.C.UI.BACKGROUND_INACTIVE, 1.4, nil, kind)
+            }}
+        elseif RunArchive.page_jump then
+            page_jump_rows(rows, pages, page)
+        elseif #runs == 0 then
             rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.18 }, nodes = {
                 text_node(loc("empty"), 0.35, G.C.UI.TEXT_LIGHT, true)
             }}
@@ -2293,13 +2473,16 @@ function create_UIBox_run_archive()
             end
         end
 
-        if pages > 1 then
+        if not RunArchive.filter_open and pages > 1 then
             rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.08 }, nodes = {
-                simple_button(loc("prev"), "runarchive_prev_page", page > 1 and G.C.BLUE or G.C.UI.BACKGROUND_INACTIVE, 1.3),
+                simple_button(loc("first_page"), "runarchive_first_page", page > 1 and G.C.BLUE or G.C.UI.BACKGROUND_INACTIVE, 1.1),
+                simple_button(loc("prev"), "runarchive_prev_page", page > 1 and G.C.BLUE or G.C.UI.BACKGROUND_INACTIVE, 1.2),
                 { n = G.UIT.C, config = { align = "cm", minw = 1.4, padding = 0.04 }, nodes = {
                     text_node(loc("page") .. tostring(page) .. "/" .. tostring(pages), 0.25, G.C.UI.TEXT_LIGHT, true)
                 }},
-                simple_button(loc("next"), "runarchive_next_page", page < pages and G.C.BLUE or G.C.UI.BACKGROUND_INACTIVE, 1.3)
+                simple_button(loc("next"), "runarchive_next_page", page < pages and G.C.BLUE or G.C.UI.BACKGROUND_INACTIVE, 1.2),
+                simple_button(loc("last_page"), "runarchive_last_page", page < pages and G.C.BLUE or G.C.UI.BACKGROUND_INACTIVE, 1.1),
+                simple_button(loc("jump"), "runarchive_toggle_page_jump", RunArchive.page_jump and G.C.GREEN or G.C.BLUE, 1.2)
             }}
         end
 
@@ -2737,7 +2920,7 @@ function create_UIBox_run_archive_detail()
 
     return create_UIBox_generic_options({
         back_label = loc("back"),
-        back_func = "runarchive_open",
+        back_func = "runarchive_back_to_list",
         minw = 13.2,
         contents = rows
     })
@@ -2746,6 +2929,19 @@ end
 G.FUNCS.runarchive_open = function()
     sync_saved_current_to_profile()
     RunArchive.list_page = 1
+    RunArchive.filter_open = nil
+    RunArchive.page_jump = false
+    G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive() })
+end
+
+-- Coming back from a run's detail keeps the list page the player was on. Only the top-level entry
+-- (the Options button, runarchive_open) resets to page 1.
+G.FUNCS.runarchive_back_to_list = function()
+    sync_saved_current_to_profile()
+    RunArchive.detail_id = nil
+    RunArchive.node_id = nil
+    RunArchive.filter_open = nil
+    RunArchive.page_jump = false
     G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive() })
 end
 
@@ -2848,10 +3044,10 @@ G.FUNCS.use_card = function(e, mute, nosave)
             -- "Pack -> got Emperor", then "Use Emperor -> got ...". The use row inherits the
             -- pack's phase from append_event.
             if e and e.config and e.config.func == "can_use_consumeable" then
-                append_event("gain", card)
+                append_event("gain", card, "pack")
                 append_event("use", card)
             else
-                append_event("gain", card) -- taken out of an opened pack
+                append_event("gain", card, "pack") -- taken out of an opened pack
             end
         elseif card.ability.consumeable or card.ability.set == "Booster" then
             append_event("use", card)
@@ -3003,10 +3199,14 @@ end
 
 local original_discard_cards = G.FUNCS.discard_cards_from_highlighted
 if type(original_discard_cards) == "function" then
-    G.FUNCS.discard_cards_from_highlighted = function(e)
+    -- Vanilla signature is (e, hook). The second flag is set by The Hook's forced discard
+    -- (blind.lua press_play -> discard_cards_from_highlighted(nil, true)); with it, vanilla skips
+    -- "ease_discard(-1)" and "G.STATE = DRAW_TO_HAND". Dropping it makes the forced discard spend
+    -- a player discard and jump the state machine mid-play, which is what left the boss stuck.
+    G.FUNCS.discard_cards_from_highlighted = function(e, hook)
         local ok, err = pcall(append_hand, "discard")
         if not ok then print("[BalatroRunArchive] discard capture failed: " .. tostring(err)) end
-        return original_discard_cards(e)
+        return original_discard_cards(e, hook)
     end
 end
 

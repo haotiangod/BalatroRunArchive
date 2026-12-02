@@ -51,22 +51,25 @@
 
 ```
 %APPDATA%\Balatro\comfort-run-history\
-    index.lua        全部对局的摘要
-    runs\1.lua       第一局的完整数据
-    runs\2.lua
+    p1\              存档位 1
+    p2\              存档位 2
+    p3\              存档位 3
+        index.lua    这个档全部对局的摘要
+        runs\1.lua   这一局完整数据
+        runs\2.lua
 ```
 
-都是文本文件，可以直接打开看。删掉某个 `runs\N.lua` 不会让游戏崩溃，那一局只是点不进详情。
+账本跟着游戏里的存档位走：P1 / P2 / P3 各记各的，切到哪个档就只显示那个档的记录。都是文本文件，可以直接打开看。删掉某个 `runs\N.lua` 不会让游戏崩溃，那一局只是点不进详情。
 
 ## 导出成 JSON / CSV（做统计用）
 
-`tools\lua2json.py` 把这些 Lua 文件转成通用格式，不需要装 Lua。
+`tools\lua2json.py` 把这些 Lua 文件转成通用格式，不需要装 Lua。数据现在按存档位分目录，导出时指到具体那一档：
 
 ```
-python tools\lua2json.py
+python tools/lua2json.py "%APPDATA%\Balatro\comfort-run-history\p2" "D:\out"
 ```
 
-默认读 `%APPDATA%\Balatro\comfort-run-history`，输出到同目录的 `export\`：
+输出到指定目录：
 
 | 文件 | 内容 |
 |---|---|
