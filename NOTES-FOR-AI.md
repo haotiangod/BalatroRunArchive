@@ -265,6 +265,16 @@ LuaJIT 每个 chunk 的常量表上限是 65,536，超了 `load()` 返回 nil、
 并触发 tag），格子上写「· 跳过」，点进去是 tag 和它送出的包/小丑。真正没记录到的才留透明
 占位，1-3 始终在第三格，2-1 不会顶到 1-1 的位置。每页 8 个 ante = 24 格。
 
+单个盲注的详情页（`node_detail_page`）按整页分页：`NODE_DETAIL_PAGE_ROWS = 14`，标题、统计、
+「对局内」「商店内」两个段落和结束行全部算进行数，切完页再追加底部翻页器。原先按段分页
+（每段 8 条）没有把固定行算进去，一页里两个翻页器各翻各的，内容多了照样超出屏幕；现在只剩
+一套，段内分页已去掉（`append_item_lines` 只负责渲染）。`RunArchive.node_detail_page` 在进入
+节点和从节点返回时归 1。
+
+历史卡牌（最终状态页）一律强制 `card.facing = "front"` 和 `card.sprite_facing = "front"`：
+存档里的 `facing` 可能是 `"back"`（快照时在商店货架或未翻开的包上），而 `Card:hover()` 只对
+`facing == "front"` 的卡生成 tooltip，漏掉 `facing` 就会出现「卡面是正面、悬停没有介绍」。
+
 ### 读失败时的行为（不要破坏）
 
 `read_lua()` 返回 nil 时，`load_run_detail()` 回退到 index 里的摘要：详情页显示空，游戏不崩。

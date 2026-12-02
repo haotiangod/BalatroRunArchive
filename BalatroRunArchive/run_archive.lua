@@ -17,6 +17,9 @@ RunArchive.node_page = RunArchive.node_page or 1
 RunArchive.play_page = RunArchive.play_page or 1
 RunArchive.item_page = RunArchive.item_page or 1
 RunArchive.play_item_page = RunArchive.play_item_page or 1
+-- Page of the whole blind detail screen (12 rows each); the section pagers it replaced no longer
+-- exist, but the two fields above stay so old sessions do not error on a nil.
+RunArchive.node_detail_page = RunArchive.node_detail_page or 1
 RunArchive.hand_list = RunArchive.hand_list or false
 RunArchive.hand_page = RunArchive.hand_page or 1
 RunArchive.final_pages = RunArchive.final_pages or {}
@@ -41,6 +44,10 @@ local LIST_PAGE_SIZE = 5
 -- One blind is normally a handful of hands and a handful of shop actions; 8 per page keeps both
 -- sections readable without turning the detail page into a wall of text.
 local NODE_LIST_PAGE_SIZE = 8
+-- One blind page is twelve rows: title, back, up to four stat rows, two section titles, the
+-- three-hand preview and its link, then actions. Anything past that goes to the next page --
+-- the overlay has no scroll, so an uncut page simply runs off the bottom of the screen.
+local NODE_DETAIL_PAGE_ROWS = 14
 -- The "by ante" grid draws three buttons per row, so one row is one ante. A run that stops at
 -- ante 8 is 24 nodes = 8 rows and fits one screen; endless runs go to ante 39 (117 nodes = 39
 -- rows) and the bottom of the grid lands off-screen with no way to scroll. 24 nodes is therefore
@@ -849,7 +856,14 @@ end
 
 local function localized_blind(item)
     if not item then return "-" end
-    return localized_name(item.blind_key, "Blind", item.blind_name or item.blind_fallback)
+    -- Runs recorded before the skip fix have no blind_key; small/big blind are the only two that
+    -- can be skipped, so the slot is enough to name them (and old rows pick up the fixed names).
+    local key = item.blind_key
+    if not key and item.skipped then
+        if tonumber(item.slot) == 2 then key = "bl_big"
+        elseif tonumber(item.slot) == 1 then key = "bl_small" end
+    end
+    return localized_name(key, "Blind", item.blind_name or item.blind_fallback)
 end
 
 local function selected_back_data()
@@ -1309,13 +1323,17 @@ local function begin_skipped_blind(tag)
 
     local chosen = resets.blind_choices and resets.blind_choices[on_deck]
     local chosen_config = chosen and chosen.config and chosen.config.blind
+    -- Only the small and big blind can be skipped. Their keys are fixed, so name them directly
+    -- instead of leaving "?" when blind_choices does not carry the config on this path.
+    local blind_key = (slot == 1 and "bl_small") or (slot == 2 and "bl_big") or nil
+    local blind_name = (slot == 1 and "Small Blind") or (slot == 2 and "Big Blind") or nil
     nodes[#nodes + 1] = {
         ante = ante,
         slot = slot,
         label = label,
-        blind_key = chosen_config and chosen_config.key,
-        blind_name = chosen_config and chosen_config.name,
-        blind_fallback = chosen and chosen.name,
+        blind_key = (chosen_config and chosen_config.key) or blind_key,
+        blind_name = (chosen_config and chosen_config.name) or blind_name,
+        blind_fallback = (chosen and chosen.name) or blind_name,
         skipped = true,
         tag = tag and { key = tag.key, fallback = tag.name } or nil,
         chips = 0,
@@ -1587,9 +1605,11 @@ local function create_archive_card(item, scale, fallback_set)
     card.seal = archive_card_state_value(item, "seal") or item.seal
     card.debuff = archive_card_state_value(item, "debuff") or item.debuff
     card.pinned = archive_card_state_value(item, "pinned") or item.pinned
-    card.facing = archive_card_state_value(item, "facing") or item.facing or card.facing
-    -- History cards always face up. The save can carry sprite_facing="back" (a shop shelf or an
-    -- unopened pack at the moment it was captured), and restoring that makes the card render blank.
+    -- History cards always face up. The save can carry facing / sprite_facing = "back" (a shop
+    -- shelf or an unopened pack at the moment it was captured). sprite_facing controls the art;
+    -- facing gates Card:hover, which is what builds the tooltip -- leaving facing = "back" shows
+    -- the front art but silently drops the tooltip.
+    card.facing = "front"
     card.sprite_facing = "front"
 
     card.states.hover.can = true
@@ -2453,15 +2473,12 @@ G.FUNCS.runarchive_open_hand_list = function()
     G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
 end
 
--- One page's worth of shop actions, shared by the two sections. Old items have no `phase` and are
--- treated as shop actions, which matches how they were displayed before this split.
-local function append_item_rows(rows, items, state_key, prefix)
-    local pages = math.max(1, math.ceil(#items / NODE_LIST_PAGE_SIZE))
-    RunArchive[state_key] = math.max(1, math.min(RunArchive[state_key] or 1, pages))
-    local page = RunArchive[state_key]
-    local first = ((page - 1) * NODE_LIST_PAGE_SIZE) + 1
-    local last = math.min(#items, first + NODE_LIST_PAGE_SIZE - 1)
-    for i = first, last do
+-- Every shop/hand action of one section, one row each. Paging happens once for the whole blind
+-- page (NODE_DETAIL_PAGE_ROWS) instead of per section: two independent pagers on the same screen
+-- paged two different halves and still overflowed, because the fixed rows around them were never
+-- counted. Old items have no `phase` and are treated as shop actions, as before.
+local function append_item_lines(rows, items)
+    for i = 1, #items do
         local item = items[i]
         local verb, text
         if item.kind == "skip" then
@@ -2492,7 +2509,6 @@ local function append_item_rows(rows, items, state_key, prefix)
         end
         rows[#rows + 1] = row_text("    " .. verb, text)
     end
-    if pages > 1 then rows[#rows + 1] = node_pager_rows(state_key, page, pages, prefix) end
 end
 
 
@@ -2504,84 +2520,100 @@ local function node_detail_page(node)
     rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = {
         simple_button(loc("back"), "runarchive_node_back", G.C.BLUE, 1.6)
     }}
-    -- A skipped blind has no score line, no hands and no shop; it only has the tag it paid out.
+
+    local plays = node.hand_plays
+    if type(plays) ~= "table" then plays = {} end
+    if RunArchive.hand_list then
+        return hand_list_page(plays, node.label)
+    end
+
     if node.skipped then
+        -- A skipped blind has no score line, no hands and no shop; it only has the tag it paid out.
         local items = (type(node.shop) == "table" and node.shop.items) or {}
         local tag = node.tag
-        local tag_name = tag and (tag.fallback or tag.key) or nil
+        local tag_name = tag and localized_name(tag.key, "Tag", tag.fallback) or nil
         rows[#rows + 1] = row_text(loc("event_skip"),
             tag_name and (loc("event_gain") .. " " .. tostring(tag_name)) or "")
-        append_item_rows(rows, items, "item_page", "item")
-        rows[#rows + 1] = row_text(loc("finished"), node.at or "-")
-        return rows
-    end
-    rows[#rows + 1] = row_text(loc("node_chips"), number_text(node.chips or 0))
-    rows[#rows + 1] = row_text(loc("money"), "$" .. tostring(node.dollars or 0))
-    rows[#rows + 1] = row_text(loc("node_left"), tostring(node.hands_left or 0) .. " / " .. tostring(node.discards_left or 0))
-    if type(node.hands) == "table" and #node.hands > 0 then
-        local parts = {}
-        for _, hand in ipairs(node.hands) do
-            parts[#parts + 1] = localized_poker_hand(hand.key) .. " x" .. tostring(hand.count)
+        append_item_lines(rows, items)
+    else
+        rows[#rows + 1] = row_text(loc("node_chips"), number_text(node.chips or 0))
+        rows[#rows + 1] = row_text(loc("money"), "$" .. tostring(node.dollars or 0))
+        rows[#rows + 1] = row_text(loc("node_left"), tostring(node.hands_left or 0) .. " / " .. tostring(node.discards_left or 0))
+        if type(node.hands) == "table" and #node.hands > 0 then
+            local parts = {}
+            for _, hand in ipairs(node.hands) do
+                parts[#parts + 1] = localized_poker_hand(hand.key) .. " x" .. tostring(hand.count)
+            end
+            rows[#rows + 1] = row_text(loc("node_hands"), table.concat(parts, "  "))
         end
-        rows[#rows + 1] = row_text(loc("node_hands"), table.concat(parts, "  "))
-    end
 
--- === during the blind === a short preview plus a link to the full per-hand page ===
-local plays = node.hand_plays
-if type(plays) ~= "table" then plays = {} end
-if RunArchive.hand_list then
-    return hand_list_page(plays, node.label)
-end
-local play_items, shop_items = {}, {}
-do
-    local items = (type(node.shop) == "table" and node.shop.items) or {}
-    if type(items) == "table" then
-        for _, item in ipairs(items) do
-            if item.phase == "play" then
-                play_items[#play_items + 1] = item
-            else
-                shop_items[#shop_items + 1] = item
+        -- === during the blind === a short preview plus a link to the full per-hand page ===
+        local play_items, shop_items = {}, {}
+        do
+            local items = (type(node.shop) == "table" and node.shop.items) or {}
+            if type(items) == "table" then
+                for _, item in ipairs(items) do
+                    if item.phase == "play" then
+                        play_items[#play_items + 1] = item
+                    else
+                        shop_items[#shop_items + 1] = item
+                    end
+                end
             end
         end
+
+        rows[#rows + 1] = node_section_title(loc("phase_play"))
+        -- Preview only: a few plain text rows, exactly like the old layout. A button per hand with a
+        -- wide minw blew the overlay apart and shoved the shop column off screen. The full list lives
+        -- one level down, reached by the small link below.
+        for i = 1, math.min(3, #plays) do
+            local h = plays[i]
+            local verb = h.kind == "discard" and loc("hand_discard") or loc("hand_play")
+            local text = localized_poker_hand(h.hand_key)
+            if type(h.chips) == "number" then text = text .. "  →  " .. number_text(h.chips) end
+            rows[#rows + 1] = row_text("  " .. tostring(i) .. ". " .. verb, text)
+        end
+        if #plays > 3 then
+            rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = {
+                simple_button(loc("hand_list"), "runarchive_open_hand_list", G.C.BLUE, 1.8)
+            }}
+        end
+        append_item_lines(rows, play_items)
+
+        -- === after the blind, in the shop === totals first, then one line per action ===
+        local shop = node.shop
+        if type(shop) ~= "table" then shop = {} end
+        rows[#rows + 1] = node_section_title(loc("phase_shop"))
+        local parts = {}
+        if (tonumber(shop.packs) or 0) > 0 then parts[#parts + 1] = loc("shop_packs") .. " " .. tostring(shop.packs) end
+        if (tonumber(shop.purchased) or 0) > 0 then parts[#parts + 1] = loc("shop_purchased") .. " " .. tostring(shop.purchased) end
+        if (tonumber(shop.rerolls) or 0) > 0 then parts[#parts + 1] = loc("shop_rerolls") .. " " .. tostring(shop.rerolls) end
+        if type(shop.vouchers) == "table" and #shop.vouchers > 0 then
+            local names = {}
+            for _, key in ipairs(shop.vouchers) do names[#names + 1] = localized_name(key, "Voucher", key) end
+            parts[#parts + 1] = loc("shop_vouchers") .. " " .. table.concat(names, ", ")
+        end
+        if #parts > 0 then rows[#rows + 1] = row_text(loc("shop"), table.concat(parts, "  ")) end
+        append_item_lines(rows, shop_items)
     end
-end
 
-rows[#rows + 1] = node_section_title(loc("phase_play"))
--- Preview only: a few plain text rows, exactly like the old layout. A button per hand with a wide
--- minw blew the overlay apart and shoved the shop column off screen. The full list lives one level
--- down, reached by the small link below.
-for i = 1, math.min(3, #plays) do
-    local h = plays[i]
-    local verb = h.kind == "discard" and loc("hand_discard") or loc("hand_play")
-    local text = localized_poker_hand(h.hand_key)
-    if type(h.chips) == "number" then text = text .. "  →  " .. number_text(h.chips) end
-    rows[#rows + 1] = row_text("  " .. tostring(i) .. ". " .. verb, text)
-end
-if #plays > 3 then
-    rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = {
-        simple_button(loc("hand_list"), "runarchive_open_hand_list", G.C.BLUE, 1.8)
-    }}
-end
-append_item_rows(rows, play_items, "play_item_page", "playitem")
+    rows[#rows + 1] = row_text(loc("finished"), node.at or "-")
 
--- === after the blind, in the shop === totals first, then one line per action ===
-local shop = node.shop
-if type(shop) ~= "table" then shop = {} end
-rows[#rows + 1] = node_section_title(loc("phase_shop"))
-local parts = {}
-if (tonumber(shop.packs) or 0) > 0 then parts[#parts + 1] = loc("shop_packs") .. " " .. tostring(shop.packs) end
-if (tonumber(shop.purchased) or 0) > 0 then parts[#parts + 1] = loc("shop_purchased") .. " " .. tostring(shop.purchased) end
-if (tonumber(shop.rerolls) or 0) > 0 then parts[#parts + 1] = loc("shop_rerolls") .. " " .. tostring(shop.rerolls) end
-if type(shop.vouchers) == "table" and #shop.vouchers > 0 then
-    local names = {}
-    for _, key in ipairs(shop.vouchers) do names[#names + 1] = localized_name(key, "Voucher", key) end
-    parts[#parts + 1] = loc("shop_vouchers") .. " " .. table.concat(names, ", ")
-end
-if #parts > 0 then rows[#rows + 1] = row_text(loc("shop"), table.concat(parts, "  ")) end
-append_item_rows(rows, shop_items, "item_page", "item")
-
-rows[#rows + 1] = row_text(loc("finished"), node.at or "-")
-return rows
+    -- Whole-page paging. One blind can produce more rows than the overlay has height for, and
+    -- there is no scroll, so cut the finished row list into fixed pages here. Paging the two
+    -- sections separately (the old way) still overflowed: the title / stats / section rows around
+    -- them were never counted.
+    local pages = math.max(1, math.ceil(#rows / NODE_DETAIL_PAGE_ROWS))
+    RunArchive.node_detail_page = math.max(1, math.min(RunArchive.node_detail_page or 1, pages))
+    local page = RunArchive.node_detail_page
+    local first = ((page - 1) * NODE_DETAIL_PAGE_ROWS) + 1
+    local last = math.min(#rows, first + NODE_DETAIL_PAGE_ROWS - 1)
+    local out = {}
+    for i = first, last do out[#out + 1] = rows[i] end
+    if pages > 1 then
+        out[#out + 1] = node_pager_rows("node_detail_page", page, pages, "nodedetail")
+    end
+    return out
 end
 
 G.FUNCS.runarchive_node_back = function()
@@ -2589,6 +2621,7 @@ G.FUNCS.runarchive_node_back = function()
     RunArchive.play_page = 1
     RunArchive.item_page = 1
     RunArchive.play_item_page = 1
+    RunArchive.node_detail_page = 1
     RunArchive.hand_list = false
     RunArchive.hand_page = 1
     G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
@@ -2636,6 +2669,7 @@ local function detail_nodes(run)
                     RunArchive.play_page = 1
                     RunArchive.item_page = 1
                     RunArchive.hand_page = 1
+                    RunArchive.node_detail_page = 1
                     RunArchive.hand_list = false
                     G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
                 end
