@@ -130,11 +130,13 @@ local text = {
         endless_loss = "Win / Endless ended",
         in_progress = "In Progress",
         abandoned = "Unknown",
-        stats = "Wins #1# / Losses #2# / Streak #3# / Best #4#",
+        stats = "Runs #1# / Wins #2# / Losses #3# / Streak #4# / Unknown #5#",
         run_no = "Run #",
         deck = "Deck",
         stake = "Stake",
         seed = "Seed",
+        copy = "Copy",
+        copied = "Copied",
         result = "Result",
         started = "Started",
         finished = "Finished",
@@ -237,11 +239,13 @@ local text = {
         endless_loss = "胜利 / 无尽止步",
         in_progress = "进行中",
         abandoned = "未知",
-        stats = "胜 #1# / 负 #2# / 连胜 #3# / 最高 #4#",
+        stats = "总对局 #1# / 胜 #2# / 负 #3# / 连胜 #4# / 未知 #5#",
         run_no = "第 ",
         deck = "卡组",
         stake = "难度",
         seed = "Seed",
+        copy = "复制",
+        copied = "已复制",
         result = "结果",
         started = "开始",
         finished = "结束",
@@ -344,11 +348,13 @@ local text = {
         endless_loss = "勝利 / 無盡止步",
         in_progress = "進行中",
         abandoned = "未知",
-        stats = "勝 #1# / 負 #2# / 連勝 #3# / 最高 #4#",
+        stats = "總對局 #1# / 勝 #2# / 負 #3# / 連勝 #4# / 未知 #5#",
         run_no = "第 ",
         deck = "牌組",
         stake = "難度",
         seed = "Seed",
+        copy = "複製",
+        copied = "已複製",
         result = "結果",
         started = "開始",
         finished = "結束",
@@ -1257,7 +1263,9 @@ local function snapshot_final_state(current)
     current.hands_left = G.GAME.current_round and G.GAME.current_round.hands_left or nil
     current.discards_left = G.GAME.current_round and G.GAME.current_round.discards_left or nil
     current.win_ante = G.GAME.win_ante
-    current.endless_reached = (G.GAME.round_resets and G.GAME.win_ante and G.GAME.round_resets.ante > G.GAME.win_ante) or G.GAME.won or false
+    -- Ante, not G.GAME.won: vanilla sets won the moment you reach the act-8 boss, before it knows
+    -- whether you cleared it, so a lost boss would otherwise be filed as an endless run.
+    current.endless_reached = (G.GAME.round_resets and G.GAME.win_ante and G.GAME.round_resets.ante > G.GAME.win_ante) or false
 
     current.final_jokers, current.final_joker_count = area_cards(G.jokers, 40)
     current.final_consumables, current.final_consumable_count = area_cards(G.consumeables, 20)
@@ -1320,6 +1328,25 @@ local function blind_slot()
     return 1
 end
 
+-- The joker row as it stands when a blind opens. Storing presence per blind means a joker's
+-- lifetime is read by looking, not by pairing buy and sell events: a joker that is destroyed,
+-- transformed, eaten or self-destructs simply stops showing up in the next snapshot, and nothing
+-- has to be inferred. Keys only, in row order, so two copies of the same joker stay two entries
+-- and a 25-blind run grows by roughly 1 KB. The one thing this cannot see is a joker bought and
+-- sold inside the same shop -- it never opens a blind. The buy/sell rows still record that.
+local function joker_keys()
+    local area = G and G.jokers
+    if type(area) ~= "table" or type(area.cards) ~= "table" then return nil end
+    local keys = {}
+    for _, card in ipairs(area.cards) do
+        local center = card and card.config and card.config.center
+        local key = center and center.key
+        if key then keys[#keys + 1] = key end
+    end
+    if #keys == 0 then return nil end
+    return keys
+end
+
 -- A blind owns itself plus the shop that follows it. The node is opened at the START of the blind,
 -- right after new_round() has installed G.GAME.blind, so actions taken during the fight -- tarot
 -- uses, hands played -- already have a node to land on. Before this change the node was created
@@ -1354,6 +1381,7 @@ local function begin_blind()
         hands = {},
         hand_plays = {},
         shop = { packs = 0, purchased = 0, rerolls = 0, vouchers = {}, items = {} },
+        jokers = joker_keys(),
         at = now_text()
     }
     upsert_run(current, true)
@@ -1405,6 +1433,7 @@ local function begin_skipped_blind(tag)
         hands = {},
         hand_plays = {},
         shop = { packs = 0, purchased = 0, rerolls = 0, vouchers = {}, items = {} },
+        jokers = joker_keys(),
         at = now_text()
     }
     current.updated_at = now_text()
@@ -1855,6 +1884,7 @@ local function compute_stats(runs)
         finished = 0,
         wins = 0,
         losses = 0,
+        unknown = 0,
         current_streak = 0,
         best_streak = 0,
         best_hand = 0,
@@ -1899,9 +1929,13 @@ local function compute_stats(runs)
         elseif lost then
             stats.losses = stats.losses + 1
             stats.current_streak = 0
-        elseif result == "abandoned" then
+        else
+            -- Neither a win nor a loss: abandoned, still in progress, or a result written by an older
+            -- build. Counting all of them here keeps total = wins + losses + unknown, which is what
+            -- the header line promises.
+            stats.unknown = stats.unknown + 1
             -- Unknown result: not a loss, but the streak still breaks (user decision, 2026-12-01).
-            stats.current_streak = 0
+            if result == "abandoned" then stats.current_streak = 0 end
         end
 
         if stats.highest_stake ~= nil and tostring(run.stake) == tostring(stats.highest_stake) then
@@ -1972,6 +2006,22 @@ local function row_text(left, right, scale)
         }},
         { n = G.UIT.C, config = { align = "cl", minw = 8.4, maxw = 8.4, padding = 0.02 }, nodes = {
             text_node(right, scale or 0.28, G.C.UI.TEXT_LIGHT, true)
+        }}
+    }}
+end
+
+-- Same two columns as row_text, with a small button in a third one. The value column shrinks so the
+-- row keeps the width row_text had; the seed is eight characters and never needs 8.4.
+local function row_text_action(left, right, action_label, func, scale)
+    return { n = G.UIT.R, config = { align = "cm", padding = 0.025 }, nodes = {
+        { n = G.UIT.C, config = { align = "cr", minw = 2.35, maxw = 2.35, padding = 0.02 }, nodes = {
+            text_node(left, scale or 0.28, label_colour(), true)
+        }},
+        { n = G.UIT.C, config = { align = "cl", minw = 6.55, maxw = 6.55, padding = 0.02 }, nodes = {
+            text_node(right, scale or 0.28, G.C.UI.TEXT_LIGHT, true)
+        }},
+        { n = G.UIT.C, config = { align = "cl", minw = 1.65, maxw = 1.65, padding = 0.02 }, nodes = {
+            simple_button(action_label, func, G.C.BLUE, 1.05, 0.22)
         }}
     }}
 end
@@ -2301,6 +2351,7 @@ local function create_run_row(run)
     G.FUNCS[detail_func] = function()
         RunArchive.detail_id = run.id
         RunArchive.detail_tab = "overview"
+        RunArchive.seed_copied_id = nil -- a different run starts with an un-copied button
         RunArchive.node_id = nil -- a different run never keeps the previous node selection
         RunArchive.node_page = 1 -- ...nor its page
         G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
@@ -2424,7 +2475,7 @@ function create_UIBox_run_archive()
             text_node(loc("title"), 0.52, G.C.UI.TEXT_LIGHT, true)
         }},
         { n = G.UIT.R, config = { align = "cm", padding = 0.03 }, nodes = {
-            text_node(fill(loc("stats"), stats.wins, stats.losses, stats.current_streak, stats.best_streak), is_chinese_language() and 0.28 or 0.25, G.C.MONEY, true)
+            text_node(fill(loc("stats"), stats.total, stats.wins, stats.losses, stats.current_streak, stats.unknown), is_chinese_language() and 0.26 or 0.23, G.C.MONEY, true)
         }},
         { n = G.UIT.R, config = { align = "cm", padding = 0.035 }, nodes = {
             archive_tab_button(loc("runs_tab"), "runs"),
@@ -2522,7 +2573,8 @@ local function detail_overview(run)
     rows[#rows + 1] = row_text(loc("result"), result_label(run))
     rows[#rows + 1] = row_text(loc("deck"), localized_deck(run))
     rows[#rows + 1] = row_text(loc("stake"), localized_stake(run))
-    rows[#rows + 1] = row_text(loc("seed"), tostring(run.seed or "-"))
+    rows[#rows + 1] = row_text_action(loc("seed"), tostring(run.seed or "-"),
+        RunArchive.seed_copied_id == run.id and loc("copied") or loc("copy"), "runarchive_copy_seed")
     rows[#rows + 1] = row_text(loc("seeded"), run.seeded and loc("yes") or loc("no"))
     if run.challenge then rows[#rows + 1] = row_text(loc("challenge"), tostring(run.challenge)) end
     rows[#rows + 1] = row_text(loc("ante"), tostring(run.final_ante or "-"))
@@ -2799,6 +2851,23 @@ local function node_detail_page(node)
     return out
 end
 
+-- Copy this run's seed. Vanilla's own G.FUNCS.copy_seed only ever copies
+-- G.GAME.pseudorandom.seed -- the run in progress -- so an archived run needs its own path. Same
+-- clipboard fallback vanilla uses (G.F_LOCAL_CLIPBOARD is set when the OS clipboard is unavailable).
+G.FUNCS.runarchive_copy_seed = function()
+    local run = find_run(RunArchive.detail_id)
+    local seed = run and run.seed
+    if not seed or tostring(seed) == "" then return end
+    local text = tostring(seed)
+    if G.F_LOCAL_CLIPBOARD then
+        G.CLIPBOARD = text
+    else
+        love.system.setClipboardText(text)
+    end
+    RunArchive.seed_copied_id = run.id
+    G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
+end
+
 G.FUNCS.runarchive_node_back = function()
     RunArchive.node_id = nil
     RunArchive.play_page = 1
@@ -2939,6 +3008,7 @@ end
 G.FUNCS.runarchive_back_to_list = function()
     sync_saved_current_to_profile()
     RunArchive.detail_id = nil
+    RunArchive.seed_copied_id = nil
     RunArchive.node_id = nil
     RunArchive.filter_open = nil
     RunArchive.page_jump = false
@@ -3115,9 +3185,31 @@ function check_and_set_high_score(score, amt)
     return original_check_and_set_high_score(score, amt)
 end
 
+-- The win is recorded when vanilla's own win_game() runs, not when G.GAME.won turns true.
+-- end_round() sets won as soon as `ante >= win_ante and blind_on_deck == 'Boss'` -- before it
+-- checks whether the boss was actually cleared -- so losing the act-8 boss leaves the flag true
+-- and an earlier version of this file filed that as a win. win_game() is only reached from the
+-- branch where the boss died (game_over == false), so it is the event worth trusting.
+local function mark_win()
+    if win_saved then return end
+    win_saved = true
+    local ok, err = pcall(finalize_run, "win")
+    if not ok then print("[BalatroRunArchive] win capture failed: " .. tostring(err)) end
+end
+
+local original_win_game = win_game
+if type(original_win_game) == "function" then
+    win_game = function(...)
+        mark_win()
+        return original_win_game(...)
+    end
+end
+
+-- Kept as a second net: the win screen is built right after win_game(), and some mods rebuild it
+-- on its own. mark_win() is idempotent, so calling it twice costs nothing.
 local original_create_UIBox_win = create_UIBox_win
 function create_UIBox_win(...)
-    finalize_run("win")
+    mark_win()
     return original_create_UIBox_win(...)
 end
 
@@ -3129,30 +3221,6 @@ if original_update_game_over then
             finalize_run(result)
         end
         return original_update_game_over(self, dt)
-    end
-end
-
--- Win checkpoint. end_round() sets G.GAME.won the moment the win_ante boss dies, but it does so
--- inside a delayed event, and create_UIBox_win never runs when the player rolls straight into
--- endless. Watching the flag every frame writes the win exactly once, at that moment, so a later
--- death cannot be the first thing the archive hears about.
-local function check_win_checkpoint()
-    if win_saved then return end
-    if not G or not G.GAME or not G.GAME.won then return end
-    local current = current_run_record()
-    if not current then return end
-    win_saved = true
-    finalize_run("win")
-end
-
-local original_game_update = Game and Game.update
-if original_game_update then
-    function Game:update(dt)
-        if not win_saved and G and G.GAME and G.GAME.won then
-            local ok, err = pcall(check_win_checkpoint)
-            if not ok then print("[BalatroRunArchive] win checkpoint failed: " .. tostring(err)) end
-        end
-        return original_game_update(self, dt)
     end
 end
 

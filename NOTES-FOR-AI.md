@@ -309,3 +309,31 @@ The Hook boss 的强制弃牌，原版会跳过 `ease_discard(-1)` 和 `G.STATE 
 首页 / 末页 / 跳转；跳转是 10 个页码一行的网格（`page_jump_rows`），展开时列表隐藏。筛选
 （结果 / 卡组 / 难度 / 排序）改成点击展开 2 列选项（`RunArchive.filter_open`），不再是点击
 循环。
+
+### 胜利判定不能用 G.GAME.won
+
+原版 `state_events.lua:96-118`：先按 `chips >= blind.chips` 算 `game_over`，但在进入这个分支
+之前就把 `G.GAME.won = true` 了，条件只看 `ante >= win_ante and blind_on_deck == 'Boss'`。
+所以**打输第 8 注 Boss 时 won 也是 true**，`win_game()` 只在 else（真过关）分支调用。
+账本因此改为 hook 原版 `win_game()` 记胜利，`create_UIBox_win` 作为第二道网（`mark_win`
+幂等）；`endless_reached` 也只看 `ante > win_ante`，不再读 won。老记录不迁移。
+
+### 盲注开场的小丑阵容
+
+每个节点存 `jokers = { key, ... }`（`joker_keys()`，只在 `begin_blind` /
+`begin_skipped_blind` 写，不新增钩子）。目的是让「某张小丑待了几注」靠观察而不是配对
+buy/sell：被销毁、被吃、变形的卡下一注自然消失。空阵容不落字段；旧记录没有这个键，读的时候
+要判空。同一商店内买了又卖掉的不会出现在任何快照里。
+
+### 抬头统计的不变式
+
+`compute_stats` 里既非胜也非负的结果都进 `stats.unknown`（放弃、进行中、旧数据），所以
+`total = wins + losses + unknown`。抬头就是按这个顺序排的五行；最高连胜在「统计」页，
+不在抬头。
+
+### 种子复制
+
+原版 `G.FUNCS.copy_seed` 只复制 `G.GAME.pseudorandom.seed`（当前局），历史记录得自己写：
+`G.FUNCS.runarchive_copy_seed` 读 `find_run(detail_id).seed`，走
+`love.system.setClipboardText`，保留 `G.F_LOCAL_CLIPBOARD` 兜底；按钮文案用
+`RunArchive.seed_copied_id` 切换成「已复制」。
