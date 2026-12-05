@@ -337,3 +337,27 @@ buy/sell：被销毁、被吃、变形的卡下一注自然消失。空阵容不
 `G.FUNCS.runarchive_copy_seed` 读 `find_run(detail_id).seed`，走
 `love.system.setClipboardText`，保留 `G.F_LOCAL_CLIPBOARD` 兜底；按钮文案用
 `RunArchive.seed_copied_id` 切换成「已复制」。
+
+### 胜利捕获按记录 id 记账
+
+`win_saved` 曾是布尔，只在 `create_new_run_record` 里清零。`Game:start_run` 的 savetext 分支
+（Continue）复用读档里的旧记录，不调用它，于是上一局的胜利标记留到下一局，`mark_win` 第一行
+就 return —— 第 60 局过了 8-3、原版连胜也在涨，账本却记成未知。现在改成 `win_saved_id`：
+`mark_win` 和底注 9 保底都按当前记录 id 判重，`Game:start_run` 的所有分支都会清零。捕获成功时
+打一行 `[BalatroRunArchive] win captured id=`，便于和 `[WinProbe][win_game]` 对照。
+**待验证**：该解释与数据吻合（58/59/61 都 win，只有 60 漏），但没有直接证据证明第 60 局走了
+savetext 分支；测试 mod 的 win_probe.lua 就是为了下一次能确认。
+
+### 弃局回填最终字段
+
+`abandon_open_runs` 原来只改 status/result/时间，`final_*` 还留着开局时的 1 / 0 / nil，概览看起来
+像只打了一注。现在 `furthest_node()` 取最高底注的节点（控制台乱跳时列表顺序不可靠），
+`backfill_final_from_nodes()` 填 final_ante、final_round = (ante-1)*3+slot、盲注、金钱、剩余手牌，
+并把摘要同步回 index。只对当时仍 in_progress 的局生效；旧记录不会自动重算。
+
+### 两种胜率并列
+
+`compute_stats` 对每个卡组也计 `unknown`；`rate_of(wins, games)` 算两套：只算打完的
+（`stats.win_rate` / `row.rate`）和未知按输算（`win_rate_all` / `rate_all`），显示成
+`97.7% (42/43) / 91.3% (42/46)`。`total = wins + losses + unknown` 仍然成立。
+没有打完任何一局的卡组不列进按卡组表。

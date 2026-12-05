@@ -26,8 +26,11 @@ RunArchive.page_jump = RunArchive.page_jump or false
 RunArchive.final_pages = RunArchive.final_pages or {}
 
 local ARCHIVE_KEY = "balatro_run_archive"
--- Set once per run when the win checkpoint has been written, so the per-frame guard stops early.
-local win_saved = false
+-- Remember WHICH run has been marked, not just a boolean. A boolean survives a "Continue"
+-- start: Game:start_run with savetext reuses the loaded record instead of calling
+-- create_new_run_record, so the flag stayed true from the previous run's win and the next win was
+-- silently skipped (run #60: 8-3 cleared, vanilla streak intact, archive still "unknown").
+local win_saved_id = nil
 local CURRENT_KEY = "balatro_run_archive_current"
 local ARCHIVE_VERSION = 1
 -- 2000 而不是原版的 500：一局一个文件，500 这个数字只影响 index 的大小，不影响单局文件。
@@ -967,6 +970,42 @@ local function upsert_run(run, should_save)
     if should_save then save_archive() end
 end
 
+-- The node the run got furthest on: highest ante, then highest slot. Console jumps can leave the
+-- nodes out of order (a 8-3 recorded, then back to 2-3), so "last in the list" is not reliable.
+local function furthest_node(run)
+    local best
+    for _, node in ipairs(run.nodes or {}) do
+        local ante = tonumber(node.ante) or 0
+        local slot = tonumber(node.slot) or 0
+        local best_ante = best and (tonumber(best.ante) or 0) or -1
+        local best_slot = best and (tonumber(best.slot) or 0) or -1
+        if ante > best_ante or (ante == best_ante and slot > best_slot) then best = node end
+    end
+    return best
+end
+
+-- An abandoned run never reached snapshot_final_state, so its final_* fields still hold the values
+-- written at run start (ante 1, round 0, no money) and the overview reads like a one-blind run.
+-- Fill them from the furthest node instead. Only used for runs that were still in progress, so a
+-- real finish is never overwritten.
+local function backfill_final_from_nodes(full)
+    local node = furthest_node(full)
+    if not node then return end
+    local ante = tonumber(node.ante)
+    local slot = tonumber(node.slot)
+    if ante and (tonumber(full.final_ante) or 0) < ante then full.final_ante = ante end
+    if ante and slot then
+        local round = ((ante - 1) * 3) + slot
+        if (tonumber(full.final_round) or 0) < round then full.final_round = round end
+    end
+    if (not full.blind_key or full.blind_key == "") and node.blind_key then full.blind_key = node.blind_key end
+    if (not full.blind_name or full.blind_name == "") and node.blind_name then full.blind_name = node.blind_name end
+    if (not full.blind_fallback or full.blind_fallback == "") and node.blind_fallback then full.blind_fallback = node.blind_fallback end
+    if full.final_money == nil and node.dollars ~= nil then full.final_money = node.dollars end
+    if full.hands_left == nil and node.hands_left ~= nil then full.hands_left = node.hands_left end
+    if full.discards_left == nil and node.discards_left ~= nil then full.discards_left = node.discards_left end
+end
+
 -- Balatro keeps a single save slot, so a run that was still open when a new one starts can never be
 -- resumed. Its result is not a loss: mark it unknown, stamp the end time and flush it, so the streak
 -- counter sees a break instead of silently skipping it.
@@ -981,6 +1020,7 @@ local function abandon_open_runs(a)
                 if type(loaded) == "table" then full = loaded end
             end
             local stamp = now_text()
+            backfill_final_from_nodes(full)
             full.status = "abandoned"
             full.result = "abandoned"
             full.finished_at = full.finished_at or stamp
@@ -990,6 +1030,12 @@ local function abandon_open_runs(a)
             run.result = "abandoned"
             run.finished_at = full.finished_at
             run.updated_at = stamp
+            -- keep the index summary in step with the file, or the list keeps showing ante 1
+            run.final_ante = full.final_ante
+            run.final_round = full.final_round
+            run.blind_key = full.blind_key
+            run.blind_name = full.blind_name
+            run.blind_fallback = full.blind_fallback
             run._summary = true
             changed = true
         end
@@ -998,7 +1044,7 @@ local function abandon_open_runs(a)
 end
 
 local function create_new_run_record()
-    win_saved = false
+    win_saved_id = nil
     local a = archive()
     if not a or not G or not G.GAME then return nil end
     abandon_open_runs(a)
@@ -1384,6 +1430,15 @@ local function begin_blind()
         jokers = joker_keys(),
         at = now_text()
     }
+    -- Fallback win (user decision, 2026-12-05): reaching act 9 means the act-8 boss was cleared.
+    -- win_game() stays the primary signal; this covers the paths where it never runs (a console
+    -- jump, a mod that skips the win screen, an odd blind_on_deck at the time end_round fires).
+    -- win_saved_id makes it fire once per record, and finalize_run ignores a second call anyway.
+    local win_ante = tonumber(G.GAME.win_ante) or 8
+    if win_saved_id ~= current.id and ante > win_ante then
+        win_saved_id = current.id
+        finalize_run("win")
+    end
     upsert_run(current, true)
 end
 
@@ -1885,6 +1940,8 @@ local function compute_stats(runs)
         wins = 0,
         losses = 0,
         unknown = 0,
+        win_rate = 0,
+        win_rate_all = 0,
         current_streak = 0,
         best_streak = 0,
         best_hand = 0,
@@ -1913,13 +1970,18 @@ local function compute_stats(runs)
         local result = run.result
         local won = is_win_result(result)
         local lost = result == "loss"
+        local deck_key = run.deck_key or run.deck_name or "-"
+        -- A bucket is created for every run, including unknown ones, so the second rate below can
+        -- count them in the denominator. Rows with no finished run are dropped after the loop, which
+        -- keeps the list meaning what it did before: decks you have actually completed a run on.
+        deck_stats[deck_key] = deck_stats[deck_key] or { name = localized_deck(run), wins = 0, total = 0, unknown = 0 }
 
         if won or lost then
             stats.finished = stats.finished + 1
-            local deck_key = run.deck_key or run.deck_name or "-"
-            deck_stats[deck_key] = deck_stats[deck_key] or { name = localized_deck(run), wins = 0, total = 0 }
             deck_stats[deck_key].total = deck_stats[deck_key].total + 1
             if won then deck_stats[deck_key].wins = deck_stats[deck_key].wins + 1 end
+        else
+            deck_stats[deck_key].unknown = deck_stats[deck_key].unknown + 1
         end
 
         if won then
@@ -1956,10 +2018,19 @@ local function compute_stats(runs)
         end
     end
 
-    stats.win_rate = stats.finished > 0 and math.floor((stats.wins * 1000 / stats.finished) + 0.5) / 10 or 0
+    -- Two rates, same numerator. The first only counts runs that reached an end (win or loss); the
+    -- second treats every unknown result as a loss, so abandoned runs pull the number down.
+    local function rate_of(wins, games)
+        return games > 0 and math.floor((wins * 1000 / games) + 0.5) / 10 or 0
+    end
+    stats.win_rate = rate_of(stats.wins, stats.finished)
+    stats.win_rate_all = rate_of(stats.wins, stats.finished + stats.unknown)
     for _, row in pairs(deck_stats) do
-        row.rate = row.total > 0 and math.floor((row.wins * 1000 / row.total) + 0.5) / 10 or 0
-        stats.deck_rows[#stats.deck_rows + 1] = row
+        if row.total > 0 then
+            row.rate = rate_of(row.wins, row.total)
+            row.rate_all = rate_of(row.wins, row.total + row.unknown)
+            stats.deck_rows[#stats.deck_rows + 1] = row
+        end
     end
     table.sort(stats.deck_rows, function(a, b)
         if a.total ~= b.total then return a.total > b.total end
@@ -2432,10 +2503,24 @@ local function stats_line(label, value)
     return row_text(label, value, is_chinese_language() and 0.28 or 0.25)
 end
 
+-- "97.7% (42/43)  /  91.3% (42/46)" -- the first counts finished runs only, the second treats
+-- every unknown result as a loss. Both are shown; neither replaces the other.
+local function rate_text(rate, wins, games)
+    return tostring(rate or 0) .. "%  (" .. tostring(wins or 0) .. "/" .. tostring(games or 0) .. ")"
+end
+
+local function rate_pair(rate, rate_all, wins, finished, all)
+    return rate_text(rate, wins, finished) .. "  /  " .. rate_text(rate_all, wins, all)
+end
+
 local function create_stats_rows(stats)
     local rows = {}
     rows[#rows + 1] = stats_line(loc("total_runs"), tostring(stats.total or 0))
-    rows[#rows + 1] = stats_line(loc("win_rate"), tostring(stats.win_rate or 0) .. "%  (" .. tostring(stats.wins or 0) .. "/" .. tostring(stats.finished or 0) .. ")")
+    -- Two rates on purpose (user decision, 2026-12-05): finished-only, and unknown-counted-as-loss.
+    -- The line is longer than the other stat rows, so it drops a size to stay inside the column.
+    rows[#rows + 1] = row_text(loc("win_rate"),
+        rate_pair(stats.win_rate, stats.win_rate_all, stats.wins, stats.finished, stats.finished + stats.unknown),
+        is_chinese_language() and 0.24 or 0.21)
     rows[#rows + 1] = stats_line(loc("current_streak"), tostring(stats.current_streak or 0))
     rows[#rows + 1] = stats_line(loc("best_streak"), tostring(stats.best_streak or 0))
     rows[#rows + 1] = stats_line(loc("highest_stake_streak"), tostring(stats.highest_stake_streak or 0))
@@ -2451,7 +2536,9 @@ local function create_stats_rows(stats)
     else
         for i = 1, math.min(#stats.deck_rows, 8) do
             local deck = stats.deck_rows[i]
-            rows[#rows + 1] = stats_line(deck.name, tostring(deck.rate or 0) .. "%  (" .. tostring(deck.wins or 0) .. "/" .. tostring(deck.total or 0) .. ")")
+            rows[#rows + 1] = row_text(deck.name,
+                rate_pair(deck.rate, deck.rate_all, deck.wins, deck.total, deck.total + deck.unknown),
+                is_chinese_language() and 0.24 or 0.21)
         end
     end
     return rows
@@ -2808,7 +2895,11 @@ local function node_detail_page(node)
             if type(h.chips) == "number" then text = text .. "  →  " .. number_text(h.chips) end
             rows[#rows + 1] = row_text("  " .. tostring(i) .. ". " .. verb, text)
         end
-        if #plays > 3 then
+        -- The three rows above only carry hand type and score. The cards themselves live one level
+        -- down, so the link is offered whenever there is at least one hand -- a two-hand blind used
+        -- to have no way to see which cards were actually played. Old rule was "#plays > 3", which
+        -- was about row count, not about whether the cards were reachable.
+        if #plays > 0 then
             rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = {
                 simple_button(loc("hand_list"), "runarchive_open_hand_list", G.C.BLUE, 1.8)
             }}
@@ -3070,6 +3161,9 @@ if original_game_start_run then
     function Game:start_run(args)
         local result = original_game_start_run(self, args)
         if G and G.GAME then
+            -- Any run start clears the win guard. "Continue" (savetext) reuses the loaded record
+            -- and does not go through create_new_run_record, which used to leave the guard set.
+            win_saved_id = nil
             if args and args.savetext and type(G.GAME[CURRENT_KEY]) == "table" then
                 RunArchive.current = G.GAME[CURRENT_KEY]
                 upsert_run(RunArchive.current, true)
@@ -3191,10 +3285,16 @@ end
 -- and an earlier version of this file filed that as a win. win_game() is only reached from the
 -- branch where the boss died (game_over == false), so it is the event worth trusting.
 local function mark_win()
-    if win_saved then return end
-    win_saved = true
+    local current = current_run_record()
+    if not current or not current.id then return end
+    if win_saved_id == current.id then return end
+    win_saved_id = current.id
     local ok, err = pcall(finalize_run, "win")
-    if not ok then print("[BalatroRunArchive] win capture failed: " .. tostring(err)) end
+    if ok then
+        print("[BalatroRunArchive] win captured id=" .. tostring(current.id))
+    else
+        print("[BalatroRunArchive] win capture failed: " .. tostring(err))
+    end
 end
 
 local original_win_game = win_game
