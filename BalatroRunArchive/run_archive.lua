@@ -122,7 +122,11 @@ local text = {
         event_gain = "got",
         final = "Final State",
         hand_levels = "Hand Levels",
+        fortune_teller_name = "Fortune Teller",
+        mult_word = "Mult",
+        tarot_cards = "Tarots",
         hand_level = "Lv.",
+        hand_played_count = "played",
         history = "History",
         prev = "Prev",
         next = "Next",
@@ -233,7 +237,11 @@ local text = {
         event_gain = "获得",
         final = "最终状态",
         hand_levels = "牌型等级",
+        fortune_teller_name = "占卜师",
+        mult_word = "倍率",
+        tarot_cards = "塔罗",
         hand_level = "等级",
+        hand_played_count = "使用",
         history = "历史记录",
         prev = "上一页",
         next = "下一页",
@@ -344,7 +352,11 @@ local text = {
         event_gain = "獲得",
         final = "最終狀態",
         hand_levels = "牌型等級",
+        fortune_teller_name = "占卜師",
+        mult_word = "倍率",
+        tarot_cards = "塔羅",
         hand_level = "等級",
+        hand_played_count = "使用",
         history = "歷史記錄",
         prev = "上一頁",
         next = "下一頁",
@@ -1344,6 +1356,16 @@ local function snapshot_final_state(current)
     end
 
     local scores = G.GAME.round_scores or {}
+    -- Jokers whose tooltip reads global run state instead of their own ability: Supernova reads
+    -- G.GAME.hands[*].played, Fortune Teller reads G.GAME.consumeable_usage_total.tarot. A card
+    -- rebuilt from the archive therefore hovers with the CURRENT run's numbers (or zeros). Store
+    -- the two globals so the detail page can print them as text instead of trusting the tooltip.
+    current.tarot_used_total = (G.GAME.consumeable_usage_total and G.GAME.consumeable_usage_total.tarot) or 0
+    for _, card in ipairs(G.jokers and G.jokers.cards or {}) do
+        if card and card.ability and card.ability.name == "Fortune Teller" then
+            current.fortune_teller_extra = tonumber(card.ability.extra) or 1
+        end
+    end
     -- Final poker-hand levels (user request, 2026-12-06). Kept out of final_jokers / final_deck so
     -- the final-state tab stays short: a leveled run can have a dozen rows here.
     current.hand_levels = {}
@@ -2704,6 +2726,38 @@ local function detail_tab_button(label, tab)
     return simple_button(label, func, RunArchive.detail_tab == tab and G.C.GREEN or G.C.BLUE, 1.45)
 end
 
+-- Fortune Teller's total is global (G.GAME.consumeable_usage_total.tarot), not card state, so the
+-- reconstructed joker's tooltip can only show the live run. Read the archived snapshot, falling
+-- back to counting the per-blind Tarot "use" rows for records written before the snapshot existed.
+local function run_tarot_total(run)
+    local stored = tonumber(run.tarot_used_total)
+    if stored and stored > 0 then return stored end
+    local n = 0
+    for _, node in ipairs(run.nodes or {}) do
+        for _, item in ipairs(node.shop and node.shop.items or {}) do
+            if item.kind == "use" and item.set == "Tarot" then n = n + 1 end
+        end
+    end
+    return n
+end
+
+local function run_fortune_teller(run)
+    local owned, extra = false, tonumber(run.fortune_teller_extra)
+    for _, item in ipairs(run.final_jokers or {}) do
+        if item and item.key == "j_fortune_teller" then
+            owned = true
+            if not extra then
+                local ability = item.card_state and item.card_state.ability
+                extra = ability and tonumber(ability.extra) or nil
+            end
+        end
+    end
+    if not owned then return nil end
+    local total = run_tarot_total(run)
+    if total <= 0 then return nil end
+    return total * (extra or 1), total
+end
+
 local function detail_overview(run)
     local rows = {}
     rows[#rows + 1] = row_text(loc("result"), result_label(run))
@@ -2718,6 +2772,12 @@ local function detail_overview(run)
     rows[#rows + 1] = row_text(loc("blind"), localized_blind(run))
     rows[#rows + 1] = row_text(loc("money"), "$" .. tostring(run.final_money or "-"))
     rows[#rows + 1] = row_text(loc("best_hand"), number_text(run.best_hand_score or 0))
+    local fortune_mult, fortune_tarots = run_fortune_teller(run)
+    if fortune_mult then
+        rows[#rows + 1] = row_text(loc("fortune_teller_name"),
+            "+" .. tostring(fortune_mult) .. " " .. loc("mult_word")
+                .. " · " .. loc("tarot_cards") .. " " .. tostring(fortune_tarots))
+    end
     rows[#rows + 1] = row_text(loc("started"), run.started_at or "-")
     rows[#rows + 1] = row_text(loc("finished"), run.finished_at or run.updated_at or "-")
     return rows
@@ -2764,9 +2824,12 @@ local function detail_hand_levels(run)
     end
     local scale = is_chinese_language() and 0.26 or 0.24
     for _, hand in ipairs(list) do
+        -- The played count is what Supernova reads for its tooltip, and it belongs next to the
+        -- level far better than as a stray line under the joker cards (user feedback, 12-07).
         rows[#rows + 1] = row_text(
             localized_poker_hand(hand.key),
-            loc("hand_level") .. " " .. tostring(hand.level or 1),
+            loc("hand_level") .. " " .. tostring(hand.level or 1)
+                .. " · " .. loc("hand_played_count") .. " " .. tostring(hand.played or 0),
             scale)
     end
     return rows

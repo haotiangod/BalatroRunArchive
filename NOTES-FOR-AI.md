@@ -361,3 +361,24 @@ savetext 分支；测试 mod 的 win_probe.lua 就是为了下一次能确认。
 （`stats.win_rate` / `row.rate`）和未知按输算（`win_rate_all` / `rate_all`），显示成
 `97.7% (42/43) / 91.3% (42/46)`。`total = wins + losses + unknown` 仍然成立。
 没有打完任何一局的卡组不列进按卡组表。
+
+### 进行中的局不进统计
+
+`compute_stats` 先过滤 `status/result == in_progress`，用剩下的算 total、胜负、未知和按卡组。
+「未知」只含 `abandoned`——这是「开了新局、上一局没结果」的那一类。这样抬头不会再比档案里
+打完的局多出一条，也不会把「正在打」和「放弃」混成一个数。列表仍照常显示进行中的那一局。
+
+### 牌型等级页与超新星
+
+`snapshot_final_state` 存 `hand_levels = { {key, level, played, order} }`，按等级降序、牌型大小
+升序。详情页第四个页签按这张表渲染，每行是 `等级 N · 使用 M`。`played` 就是超新星 tooltip 读的
+`G.GAME.hands[*].played`，所以这张表同时充当超新星的结局数值，不需要额外字段。
+旧记录没有 `hand_levels` 时会显示「无」，不回填。
+
+### 读全局的小丑值：占卜师
+
+占卜师的 tooltip 读 `G.GAME.consumeable_usage_total.tarot`，超新星读 `G.GAME.hands[*].played`——
+两者都不在卡上，档案重建的卡悬停时只会拿到当前局的数（或 0）。可捕获的只有这两个全局：
+快照里存 `tarot_used_total` 与 `fortune_teller_extra`，概览页据此显示
+「占卜师 +N 倍率 · 塔罗 M 张」。旧记录回退为：数节点里 `use` + `set=Tarot` 的行，
+倍率读 `card_state.ability.extra`。**tooltip 本身无法按历史记录显示**，除非改原版函数。
