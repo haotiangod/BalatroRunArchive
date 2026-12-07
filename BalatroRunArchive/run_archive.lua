@@ -121,6 +121,8 @@ local text = {
         event_skip = "Skipped",
         event_gain = "got",
         final = "Final State",
+        hand_levels = "Hand Levels",
+        hand_level = "Lv.",
         history = "History",
         prev = "Prev",
         next = "Next",
@@ -230,6 +232,8 @@ local text = {
         event_skip = "跳过",
         event_gain = "获得",
         final = "最终状态",
+        hand_levels = "牌型等级",
+        hand_level = "等级",
         history = "历史记录",
         prev = "上一页",
         next = "下一页",
@@ -339,6 +343,8 @@ local text = {
         event_skip = "跳過",
         event_gain = "獲得",
         final = "最終狀態",
+        hand_levels = "牌型等級",
+        hand_level = "等級",
         history = "歷史記錄",
         prev = "上一頁",
         next = "下一頁",
@@ -1207,9 +1213,19 @@ end
 -- That is a far better hook than watching the area and diffing it: the argument names the source,
 -- so nothing else can be caught by accident, and the card handed back is the real object (already
 -- add_to_deck()'d and emplaced by the time the event returns).
--- The Empress is NOT in this list on purpose: it does not spawn anything, it adds Mult to two
--- cards. The planet maker is The High Priestess.
-local SPAWN_KEY_APPEND = { jud = true, sou = true, emp = true, pri = true, fool = true }
+-- Every key_append vanilla uses when a Joker creates a Tarot or Spectral card (card.lua):
+--   fool 1698 The Fool      emp/pri 1727 Emperor / High Priestess
+--   jud/sou 1739 Judgement / The Soul
+--   8ba 2632+3515 8 Ball          hal 2710  Hallucination (on opening a pack)
+--   car 2942  Cartomancer        sixth 3013 Sixth Sense
+--   vag 4168  Vagabond           sup 4192   Superposition
+--   sea 4212  Seance
+-- The Empress is NOT here on purpose: it does not spawn anything, it adds Mult to two cards.
+-- Blue Seal's 'blusl' (1364, a Planet from a seal rather than a Joker) is also left out.
+local SPAWN_KEY_APPEND = {
+    jud = true, sou = true, emp = true, pri = true, fool = true,
+    ["8ba"] = true, hal = true, car = true, sixth = true, vag = true, sup = true, sea = true
+}
 -- Tag rewards that hand over a Joker use the same function with their own key_append
 -- (tag.lua: Top-up 'top', Rare 'rta', Uncommon 'uta'). Recording them keeps a skipped blind's
 -- node showing what the tag actually gave; the three keys appear nowhere else in the game dump.
@@ -1328,6 +1344,24 @@ local function snapshot_final_state(current)
     end
 
     local scores = G.GAME.round_scores or {}
+    -- Final poker-hand levels (user request, 2026-12-06). Kept out of final_jokers / final_deck so
+    -- the final-state tab stays short: a leveled run can have a dozen rows here.
+    current.hand_levels = {}
+    for key, hand in pairs(G.GAME.hands or {}) do
+        if type(hand) == "table" then
+            current.hand_levels[#current.hand_levels + 1] = {
+                key = hand.key or key,
+                level = tonumber(hand.level) or 1,
+                played = tonumber(hand.played) or 0,
+                order = tonumber(hand.order) or 99
+            }
+        end
+    end
+    table.sort(current.hand_levels, function(a, b)
+        if a.level ~= b.level then return a.level > b.level end
+        if a.order ~= b.order then return a.order < b.order end
+        return tostring(a.key) < tostring(b.key)
+    end)
     current.cards_played = scores.cards_played and scores.cards_played.amt or current.cards_played
     current.cards_discarded = scores.cards_discarded and scores.cards_discarded.amt or current.cards_discarded
     current.cards_purchased = scores.cards_purchased and scores.cards_purchased.amt or current.cards_purchased
@@ -1436,8 +1470,14 @@ local function begin_blind()
     -- win_saved_id makes it fire once per record, and finalize_run ignores a second call anyway.
     local win_ante = tonumber(G.GAME.win_ante) or 8
     if win_saved_id ~= current.id and ante > win_ante then
-        win_saved_id = current.id
-        finalize_run("win")
+        local ok, err = pcall(finalize_run, "win")
+        if ok then
+            win_saved_id = current.id
+            print("[BalatroRunArchive] win captured (act 9) id=" .. tostring(current.id))
+        else
+            -- Leave the guard clear: the next blind / win_game() can still try again.
+            print("[BalatroRunArchive] act-9 win capture failed: " .. tostring(err))
+        end
     end
     upsert_run(current, true)
 end
@@ -1953,10 +1993,19 @@ local function compute_stats(runs)
     }
     if type(runs) ~= "table" then return stats end
 
-    stats.total = #runs
+    -- An in-progress run is its own state: it stays in the list, but it does not enter the stats.
+    -- Counting it as "unknown" made the header read one run more than the archive had actually
+    -- finished, and blurred "still playing" with "gave up" (user decision, 2026-12-06).
+    local counted = {}
+    for _, run in ipairs(runs) do
+        if run.status ~= "in_progress" and run.result ~= "in_progress" then
+            counted[#counted + 1] = run
+        end
+    end
+    stats.total = #counted
     local deck_stats = {}
     local highest_stake_value = nil
-    for _, run in ipairs(runs) do
+    for _, run in ipairs(counted) do
         local stake_value = tonumber(run.stake)
         if stake_value and (not highest_stake_value or stake_value > highest_stake_value) then
             highest_stake_value = stake_value
@@ -1965,8 +2014,8 @@ local function compute_stats(runs)
     end
 
     local high_streak = 0
-    for i = #runs, 1, -1 do
-        local run = runs[i]
+    for i = #counted, 1, -1 do
+        local run = counted[i]
         local result = run.result
         local won = is_win_result(result)
         local lost = result == "loss"
@@ -2704,6 +2753,25 @@ local function append_final_section(rows, label, items, key, fallback_set)
     end
 end
 
+-- Final-hand-level tab. Deliberately its own page: a leveled run carries 10+ rows, and putting
+-- them inside "final state" pushed the joker/deck/voucher sections off screen.
+local function detail_hand_levels(run)
+    local rows = {}
+    local list = run and run.hand_levels
+    if type(list) ~= "table" or #list == 0 then
+        rows[#rows + 1] = row_text("", loc("none"))
+        return rows
+    end
+    local scale = is_chinese_language() and 0.26 or 0.24
+    for _, hand in ipairs(list) do
+        rows[#rows + 1] = row_text(
+            localized_poker_hand(hand.key),
+            loc("hand_level") .. " " .. tostring(hand.level or 1),
+            scale)
+    end
+    return rows
+end
+
 local function detail_final(run)
     local rows = {}
     append_final_section(rows, loc("jokers"), run.final_jokers or {}, "jokers", "Joker")
@@ -3056,7 +3124,7 @@ end
 
 function create_UIBox_run_archive_detail()
     local run = find_run(RunArchive.detail_id)
-    if RunArchive.detail_tab ~= "final" and RunArchive.detail_tab ~= "nodes" then RunArchive.detail_tab = "overview" end
+    if RunArchive.detail_tab ~= "final" and RunArchive.detail_tab ~= "nodes" and RunArchive.detail_tab ~= "hands" then RunArchive.detail_tab = "overview" end
     local rows = {
         { n = G.UIT.R, config = { align = "cm", padding = 0.05 }, nodes = {
             text_node((run and fill(loc("record_title"), run.id) or loc("title")), 0.48, G.C.UI.TEXT_LIGHT, true)
@@ -3064,7 +3132,8 @@ function create_UIBox_run_archive_detail()
         { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = {
             detail_tab_button(loc("overview"), "overview"),
             detail_tab_button(loc("nodes_tab"), "nodes"),
-            detail_tab_button(loc("final"), "final")
+            detail_tab_button(loc("final"), "final"),
+            detail_tab_button(loc("hand_levels"), "hands")
         }}
     }
 
@@ -3072,6 +3141,8 @@ function create_UIBox_run_archive_detail()
         rows[#rows + 1] = row_text("", loc("empty"))
     elseif RunArchive.detail_tab == "final" then
         for _, row in ipairs(detail_final(run)) do rows[#rows + 1] = row end
+    elseif RunArchive.detail_tab == "hands" then
+        for _, row in ipairs(detail_hand_levels(run)) do rows[#rows + 1] = row end
     elseif RunArchive.detail_tab == "nodes" then
         for _, row in ipairs(detail_nodes(run)) do rows[#rows + 1] = row end
     else
@@ -3288,9 +3359,12 @@ local function mark_win()
     local current = current_run_record()
     if not current or not current.id then return end
     if win_saved_id == current.id then return end
-    win_saved_id = current.id
+    -- Only claim the id after finalize succeeds. Setting it first used to turn a failed write into
+    -- a permanent miss: the second net (create_UIBox_win) and the act-9 fallback would then see the
+    -- id as already handled and skip their retry.
     local ok, err = pcall(finalize_run, "win")
     if ok then
+        win_saved_id = current.id
         print("[BalatroRunArchive] win captured id=" .. tostring(current.id))
     else
         print("[BalatroRunArchive] win capture failed: " .. tostring(err))
