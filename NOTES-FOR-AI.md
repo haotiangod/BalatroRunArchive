@@ -21,7 +21,8 @@
 | 文件 | 说明 |
 |---|---|
 | `manifest.json` | `id` 必须**恰好**是 `BalatroRunArchive`。ComfortPack 的 `standalone_mod_available()` 用 `SMODS.Mods[feature.standalone_id]` 判断，id 不符就不会让位，两边会同时写数据 |
-| `main.lua` | `SMODS.load_file("run_archive.lua", "BalatroRunArchive")` + `pcall`，失败打印到日志 |
+| `lovely.toml` | 注册归档模块，在游戏初始化后加载 |
+| `main.lua` | Steamodded 环境的入口，复用 Lovely 注册的同一模块 |
 | `run_archive.lua` | 全部逻辑，单文件 |
 
 ## 为什么必须改存储

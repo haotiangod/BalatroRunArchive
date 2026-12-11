@@ -2,11 +2,9 @@
 
 对局历史记录 mod。一局一个文件，记录每注的得分、金币、牌型和商店消费。
 
-## 需要先装这两个
+## 安装 Lovely
 
-### 1. Lovely（注入器）
-
-没有它任何 mod 都加载不了。
+Run Archive 和 Archive Browser 都可以由 Lovely 直接加载。安装和测试使用 Lovely 0.10.0。
 
 1. 打开 <https://github.com/ethangreen-dev/lovely-injector/releases>
 2. 下最新的 `lovely-x86_64-pc-windows-msvc.zip`
@@ -15,37 +13,24 @@
 游戏根目录 = 和 `Balatro.exe` 同一个文件夹，一般是
 `C:\Program Files (x86)\Steam\steamapps\common\Balatro\`
 
-4. 启动一次游戏再退出。检查 `%APPDATA%\Balatro\Mods\lovely\` 有没有生成 `config.toml`，有就说明注入成功。
-
-### 2. Steamodded（mod 框架）
-
-1. 打开 <https://github.com/Steamodded/smods/releases>
-2. 下最新的 `smods.zip`
-3. 解压，把整个 `Steamodded` 文件夹放进 `%APPDATA%\Balatro\Mods\`
-
-最终路径应该是 `%APPDATA%\Balatro\Mods\Steamodded\manifest.json` 这样。
-
-4. 启动游戏，主菜单点「Mods」，列表里有 Steamodded 就对了。
+4. 启动一次游戏再退出。在 `%APPDATA%\Balatro\Mods\lovely\log\` 查看 Lovely 的启动日志。
 
 > `%APPDATA%` 怎么打开：按 `Win + R`，输入 `%APPDATA%` 回车，进 `Balatro` 文件夹。
 
 ## 装本体
 
-1. 解压 `BalatroRunArchive` 文件夹（不要解开里面的文件）到 `%APPDATA%\Balatro\Mods\`
-2. 如果装了 **Balatro Comfort Pack**，一般不用动：Comfort Pack 检测到独立版 `BalatroRunArchive` 已安装时，会自动停用它自带的 `run_history`（`main.lua` 里的 `standalone_mod_available`，状态显示为 `external`），两边不会各记一份。只有发现 `comfort-run-history` 里出现重复对局时，才需要打开 `%APPDATA%\Balatro\Mods\BalatroComfortPack\config.lua`，把这一行改成 `false`：
-
-   ```lua
-   run_history = false,
-   ```
-
-   没装 Comfort Pack 就跳过。
+1. 下载并解压 [双模组安装包](BalatroRunArchive.zip)，把 `BalatroRunArchive` 和 `BalatroArchiveBrowser` 两个文件夹复制到 `%APPDATA%\Balatro\Mods`。只需记录对局时，只复制 `BalatroRunArchive`。浏览器通过 Run Archive 的 v1 API 读取历史。
+2. 如果装了 **Balatro Comfort Pack**，它检测到独立版 `BalatroRunArchive` 后会停用内置的 `run_history`，配置页显示为 `external`。
 
 3. 完全退出游戏再启动
 
 ## 确认装好了
 
-主菜单 →「Mods」→ 列表里有 `Balatro Run Archive`。
-打开账本 →「历史战绩」→ 能看到打完的对局。
+在游戏的选项菜单打开「对局历史」。安装了账本浏览器时，也可以按 `B` 打开浏览器。
+
+## 此次移植
+
+Lovely 加载两个模块，保留 Steamodded 环境下的模组菜单和浏览器快捷键集成。Run Archive 沿用每档一个索引、每局一个文件的存储方式。以 `ANKH2026` 在 Balatro 1.0.1o 中对照测试时，单独使用 Lovely 加载这两个统计模组得到与原版相同的起手牌、Ankh 复制对象和测试节点随机状态。
 
 ## 数据存在哪
 

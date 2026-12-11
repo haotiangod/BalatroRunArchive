@@ -1,0 +1,20 @@
+[manifest]
+version = "1.0.0"
+priority = 0
+
+[[patches]]
+[patches.module]
+source = "run_archive.lua"
+before = "main.lua"
+name = "balatro_run_archive.run_archive"
+
+[[patches]]
+[patches.pattern]
+target = "main.lua"
+pattern = "G:start_up()"
+position = "after"
+match_indent = true
+payload = '''
+local archive_ok, archive_error = pcall(require, "balatro_run_archive.run_archive")
+if not archive_ok then print("[BalatroRunArchive] " .. tostring(archive_error)) end
+'''

@@ -5,9 +5,9 @@
   "author": ["ZhiSunian (original Run History module)", "tinycat (standalone port)"],
   "description": "Standalone run history. Same data as Comfort Pack's Run History module, stored as one file per run instead of inside profile.jkr, so the archive can grow without hitting Lua's chunk limits.",
   "prefix": "runarchive",
-  "version": "1.2.6",
+  "version": "1.2.8",
   "main_file": "main.lua",
-  "dependencies": ["Steamodded"],
+  "dependencies": ["Lovely"],
   "badge_colour": "455A64",
   "badge_text_colour": "FFFFFF"
 }

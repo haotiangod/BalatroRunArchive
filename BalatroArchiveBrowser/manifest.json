@@ -1,0 +1,13 @@
+{
+  "id": "BalatroArchiveBrowser",
+  "name": "Archive Browser",
+  "display_name": "Archive Browser / 账本浏览器",
+  "author": ["tinycat"],
+  "description": "Card-grid browser for Balatro Run Archive purchases, with a per-blind drilldown. Requires Balatro Run Archive; reads its read-only API and never parses the archive itself.",
+  "prefix": "archivebrowser",
+  "version": "0.1.1",
+  "main_file": "main.lua",
+  "dependencies": ["Lovely", "BalatroRunArchive"],
+  "badge_colour": "6A1B9A",
+  "badge_text_colour": "FFFFFF"
+}

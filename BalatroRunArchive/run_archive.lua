@@ -45,6 +45,7 @@ local SHOP_ITEM_WARN = 200
 local warned_nodes = {}
 local MAX_FINAL_CARDS = 140
 local LIST_PAGE_SIZE = 5
+local DECK_PAGE_SIZE = 6
 -- One blind is normally a handful of hands and a handful of shop actions; 8 per page keeps both
 -- sections readable without turning the detail page into a wall of text.
 local NODE_LIST_PAGE_SIZE = 8
@@ -122,9 +123,14 @@ local text = {
         event_gain = "got",
         final = "Final State",
         hand_levels = "Hand Levels",
+        deck_streak = "Streak",
         fortune_teller_name = "Fortune Teller",
         mult_word = "Mult",
         tarot_cards = "Tarots",
+        planet_cards = "Planets",
+        spectral_cards = "Spectrals",
+        booster_packs = "Boosters",
+        purchases_tab = "Purchases",
         hand_level = "Lv.",
         hand_played_count = "played",
         history = "History",
@@ -237,11 +243,16 @@ local text = {
         event_gain = "获得",
         final = "最终状态",
         hand_levels = "牌型等级",
+        deck_streak = "连胜",
         fortune_teller_name = "占卜师",
         mult_word = "倍率",
         tarot_cards = "塔罗",
+        planet_cards = "星球",
+        spectral_cards = "幻灵",
+        booster_packs = "补充包",
+        purchases_tab = "购买",
         hand_level = "等级",
-        hand_played_count = "使用",
+        hand_played_count = "打出",
         history = "历史记录",
         prev = "上一页",
         next = "下一页",
@@ -352,11 +363,16 @@ local text = {
         event_gain = "獲得",
         final = "最終狀態",
         hand_levels = "牌型等級",
+        deck_streak = "連勝",
         fortune_teller_name = "占卜師",
         mult_word = "倍率",
         tarot_cards = "塔羅",
+        planet_cards = "星球",
+        spectral_cards = "幻靈",
+        booster_packs = "補充包",
+        purchases_tab = "購買",
         hand_level = "等級",
-        hand_played_count = "使用",
+        hand_played_count = "打出",
         history = "歷史記錄",
         prev = "上一頁",
         next = "下一頁",
@@ -2094,6 +2110,19 @@ local function compute_stats(runs)
     local function rate_of(wins, games)
         return games > 0 and math.floor((wins * 1000 / games) + 0.5) / 10 or 0
     end
+    -- Per-deck streak: consecutive wins inside that deck's own sequence (a run of another deck in
+    -- between does not break it). Best value per deck, chronological order.
+    for _, run in ipairs(counted) do
+        local row = deck_stats[run.deck_key or run.deck_name or "-"]
+        if row then
+            if is_win_result(run.result) then
+                row.streak_run = (row.streak_run or 0) + 1
+                if row.streak_run > (row.streak or 0) then row.streak = row.streak_run end
+            else
+                row.streak_run = 0
+            end
+        end
+    end
     stats.win_rate = rate_of(stats.wins, stats.finished)
     stats.win_rate_all = rate_of(stats.wins, stats.finished + stats.unknown)
     for _, row in pairs(deck_stats) do
@@ -2433,6 +2462,15 @@ G.FUNCS.runarchive_tab_stats = function()
     reopen_archive()
 end
 
+G.FUNCS.runarchive_tab_purchases = function()
+    RunArchive.archive_tab = "purchases"
+    RunArchive.confirm_clear = false
+    RunArchive.filter_open = nil
+    RunArchive.page_jump = false
+    RunArchive.purchase_page = 1
+    reopen_archive()
+end
+
 G.FUNCS.runarchive_cycle_result = function()
     local options = {}
     for _, value in ipairs(result_filter_order) do options[#options + 1] = { value = value, label = filter_result_label(value) } end
@@ -2516,8 +2554,8 @@ local function create_run_row(run)
 end
 
 local function archive_tab_button(label, tab)
-    local func = tab == "stats" and "runarchive_tab_stats" or "runarchive_tab_runs"
-    return simple_button(label, func, RunArchive.archive_tab == tab and G.C.GREEN or G.C.BLUE, 1.6)
+    local func = "runarchive_tab_" .. tab
+    return simple_button(label, func, RunArchive.archive_tab == tab and G.C.GREEN or G.C.BLUE, 1.5)
 end
 
 local function filter_button(label, value, func, minw, id)
@@ -2584,6 +2622,153 @@ local function rate_pair(rate, rate_all, wins, finished, all)
     return rate_text(rate, wins, finished) .. "  /  " .. rate_text(rate_all, wins, all)
 end
 
+-- ===== Purchases =====
+-- Only shop purchases: node.shop.items entries with kind == "buy". Cards obtained from packs,
+-- tags or jokers are deliberately NOT counted (user decision, 12-10) -- mixing them into a
+-- "bought" number makes it meaningless.
+local PURCHASE_SET_ORDER = { "Joker", "Tarot", "Planet", "Spectral", "Voucher", "Booster" }
+local PURCHASE_PAGE_SIZE = 7
+
+local function purchase_set_label(set)
+    if set == "Joker" then return loc("jokers") end
+    if set == "Tarot" then return loc("tarot_cards") end
+    if set == "Planet" then return loc("planet_cards") end
+    if set == "Spectral" then return loc("spectral_cards") end
+    if set == "Voucher" then return loc("vouchers") end
+    if set == "Booster" then return loc("booster_packs") end
+    return tostring(set)
+end
+
+local function build_purchase_stats(all_runs)
+    local data = {}
+    for _, run in ipairs(all_runs) do
+        local full = load_run_detail(run)
+        for _, node in ipairs(full and full.nodes or {}) do
+            local shop = node.shop or {}
+            local function add(set, key, name)
+                local bucket = data[set]
+                if not bucket then
+                    bucket = { total = 0, items = {}, order = {} }
+                    data[set] = bucket
+                end
+                local item_key = key or name or "?"
+                local entry = bucket.items[item_key]
+                if not entry then
+                    entry = { key = key, name = name, count = 0 }
+                    bucket.items[item_key] = entry
+                    bucket.order[#bucket.order + 1] = item_key
+                end
+                entry.count = entry.count + 1
+                bucket.total = bucket.total + 1
+            end
+            for _, item in ipairs(shop.items or {}) do
+                -- Booster packs are recorded as "use" (buying one opens it immediately), so a shop
+                -- buy never carries set=Booster. Vouchers are recorded as "redeem" when the player
+                -- actually takes one; shop.vouchers is a snapshot of the ACTIVE voucher list and
+                -- includes deck-granted ones (Zodiac starts with three), so it must not be counted.
+                -- Counting rule (user decision, 2026-12-10): Jokers/Spectrals read purchases,
+                -- Tarot/Planet read USES (a card bought and never used should not count), Booster
+                -- packs are recorded as a "use" at the moment they are opened, Vouchers only when
+                -- actually redeemed.
+                local set = item.set
+                if set == "Voucher" then
+                    if item.kind == "redeem" then add(set, item.key, item.name) end
+                elseif set == "Tarot" or set == "Planet" or set == "Booster" then
+                    if item.kind == "use" then add(set, item.key, item.name) end
+                elseif item.kind == "buy" then
+                    add(set or "Other", item.key, item.name)
+                end
+            end
+        end
+    end
+    for _, bucket in pairs(data) do
+        table.sort(bucket.order, function(a, b)
+            local ca, cb = bucket.items[a].count, bucket.items[b].count
+            if ca ~= cb then return ca > cb end
+            return tostring(a) < tostring(b)
+        end)
+    end
+    return data
+end
+
+local function purchase_cache(all_runs)
+    local newest = all_runs[1] and all_runs[1].id or 0
+    local key = tostring(G.SETTINGS and G.SETTINGS.profile or "?") .. ":" .. tostring(#all_runs) .. ":" .. tostring(newest)
+    local cache = RunArchive.purchase_cache
+    if not cache or cache.key ~= key then
+        cache = { key = key, data = build_purchase_stats(all_runs) }
+        RunArchive.purchase_cache = cache
+    end
+    return cache.data
+end
+
+local function create_purchase_rows(all_runs)
+    local rows = {}
+    local data = purchase_cache(all_runs)
+
+    local sets = {}
+    for _, set in ipairs(PURCHASE_SET_ORDER) do sets[#sets + 1] = set end
+    for set in pairs(data) do
+        local known = false
+        for _, s2 in ipairs(PURCHASE_SET_ORDER) do if s2 == set then known = true break end end
+        if not known then sets[#sets + 1] = set end
+    end
+
+    local chosen = RunArchive.purchase_set
+    if not chosen or not data[chosen] then chosen = sets[1] end
+    RunArchive.purchase_set = chosen
+
+    local buttons = {}
+    for i, set in ipairs(sets) do
+        local func = "runarchive_purchase_set_" .. tostring(i)
+        G.FUNCS[func] = function()
+            RunArchive.purchase_set = set
+            RunArchive.purchase_page = 1
+            reopen_archive()
+        end
+        buttons[#buttons + 1] = simple_button(purchase_set_label(set), func,
+            chosen == set and G.C.GREEN or G.C.BLUE, 1.35, is_chinese_language() and 0.24 or 0.21)
+    end
+    rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.05 }, nodes = buttons }
+
+    local bucket = data[chosen]
+    if not bucket or bucket.total == 0 then
+        rows[#rows + 1] = row_text("", loc("none"))
+        return rows
+    end
+
+    local pages = math.max(1, math.ceil(#bucket.order / PURCHASE_PAGE_SIZE))
+    RunArchive.purchase_page = math.max(1, math.min(RunArchive.purchase_page or 1, pages))
+    local page = RunArchive.purchase_page
+    local first = ((page - 1) * PURCHASE_PAGE_SIZE) + 1
+    for i = first, math.min(#bucket.order, first + PURCHASE_PAGE_SIZE - 1) do
+        local item = bucket.items[bucket.order[i]]
+        local name = item.key and localized_name(item.key, chosen, item.name) or tostring(item.name or "?")
+        rows[#rows + 1] = row_text(name, "×" .. tostring(item.count), is_chinese_language() and 0.26 or 0.23)
+    end
+
+    if pages > 1 then
+        G.FUNCS.runarchive_purchase_prev = function()
+            RunArchive.purchase_page = math.max(1, (RunArchive.purchase_page or 1) - 1)
+            reopen_archive()
+        end
+        G.FUNCS.runarchive_purchase_next = function()
+            RunArchive.purchase_page = math.min(pages, (RunArchive.purchase_page or 1) + 1)
+            reopen_archive()
+        end
+        rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.03 }, nodes = {
+            simple_button(loc("prev"), "runarchive_purchase_prev",
+                page > 1 and G.C.BLUE or G.C.UI.BACKGROUND_INACTIVE, 1.2),
+            { n = G.UIT.C, config = { align = "cm", minw = 1.2, padding = 0.03 }, nodes = {
+                text_node(fill(loc("section_page"), page, pages), 0.22, secondary_colour(), true)
+            }},
+            simple_button(loc("next"), "runarchive_purchase_next",
+                page < pages and G.C.BLUE or G.C.UI.BACKGROUND_INACTIVE, 1.2)
+        }}
+    end
+    return rows
+end
+
 local function create_stats_rows(stats)
     local rows = {}
     rows[#rows + 1] = stats_line(loc("total_runs"), tostring(stats.total or 0))
@@ -2605,11 +2790,37 @@ local function create_stats_rows(stats)
     if #stats.deck_rows == 0 then
         rows[#rows + 1] = row_text("", loc("none"))
     else
-        for i = 1, math.min(#stats.deck_rows, 8) do
+        -- Paged since the font went up: six rows fit the column at this size, and a 15-deck
+        -- archive used to hide half the list behind a hard cap of 8 (user request, 12-10).
+        local pages = math.max(1, math.ceil(#stats.deck_rows / DECK_PAGE_SIZE))
+        RunArchive.deck_page = math.max(1, math.min(RunArchive.deck_page or 1, pages))
+        local page = RunArchive.deck_page
+        local first = ((page - 1) * DECK_PAGE_SIZE) + 1
+        for i = first, math.min(#stats.deck_rows, first + DECK_PAGE_SIZE - 1) do
             local deck = stats.deck_rows[i]
             rows[#rows + 1] = row_text(deck.name,
-                rate_pair(deck.rate, deck.rate_all, deck.wins, deck.total, deck.total + deck.unknown),
-                is_chinese_language() and 0.24 or 0.21)
+                rate_pair(deck.rate, deck.rate_all, deck.wins, deck.total, deck.total + deck.unknown)
+                    .. "  ·  " .. loc("deck_streak") .. " " .. tostring(deck.streak or 0),
+                is_chinese_language() and 0.26 or 0.23)
+        end
+        if pages > 1 then
+            G.FUNCS.runarchive_deck_prev = function()
+                RunArchive.deck_page = math.max(1, (RunArchive.deck_page or 1) - 1)
+                reopen_archive()
+            end
+            G.FUNCS.runarchive_deck_next = function()
+                RunArchive.deck_page = math.min(pages, (RunArchive.deck_page or 1) + 1)
+                reopen_archive()
+            end
+            rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.03 }, nodes = {
+                simple_button(loc("prev"), "runarchive_deck_prev",
+                    page > 1 and G.C.BLUE or G.C.UI.BACKGROUND_INACTIVE, 1.2),
+                { n = G.UIT.C, config = { align = "cm", minw = 1.2, padding = 0.03 }, nodes = {
+                    text_node(fill(loc("section_page"), page, pages), 0.22, secondary_colour(), true)
+                }},
+                simple_button(loc("next"), "runarchive_deck_next",
+                    page < pages and G.C.BLUE or G.C.UI.BACKGROUND_INACTIVE, 1.2)
+            }}
         end
     end
     return rows
@@ -2637,12 +2848,15 @@ function create_UIBox_run_archive()
         }},
         { n = G.UIT.R, config = { align = "cm", padding = 0.035 }, nodes = {
             archive_tab_button(loc("runs_tab"), "runs"),
-            archive_tab_button(loc("stats_tab"), "stats")
+            archive_tab_button(loc("stats_tab"), "stats"),
+            archive_tab_button(loc("purchases_tab"), "purchases")
         }}
     }
 
     if RunArchive.archive_tab == "stats" then
         for _, row in ipairs(create_stats_rows(stats)) do rows[#rows + 1] = row end
+    elseif RunArchive.archive_tab == "purchases" then
+        for _, row in ipairs(create_purchase_rows(all_runs)) do rows[#rows + 1] = row end
     else
         rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = {
             filter_button(loc("filter_result"), filter_result_label(RunArchive.filter_result), "runarchive_open_filter", 2.35, "result"),
@@ -3223,6 +3437,7 @@ end
 G.FUNCS.runarchive_open = function()
     sync_saved_current_to_profile()
     RunArchive.list_page = 1
+    RunArchive.deck_page = 1
     RunArchive.filter_open = nil
     RunArchive.page_jump = false
     G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive() })
@@ -3515,5 +3730,64 @@ if type(original_discard_cards) == "function" then
     end
 end
 
+-- ---------------------------------------------------------------------------------------------
+-- Read-only API for companion mods. The browser mod (user decision, 12-10) renders card grids and
+-- per-blind drilldowns; everything it needs is already parsed here, so it asks instead of parsing
+-- comfort-run-history a second time. Nothing in this table writes.
+RunArchive.api = {
+    version = 1,
 
+    profile = function()
+        return G and G.SETTINGS and G.SETTINGS.profile or 1
+    end,
 
+    runs = function()
+        local a = archive()
+        return a and a.runs or {}
+    end,
+
+    load = function(id)
+        return find_run(id)
+    end,
+
+    -- { ["Joker"] = { total = n, items = { [key] = { key, name, count } }, order = { key, ... } }, ... }
+    purchases = function()
+        local a = archive()
+        return purchase_cache(a and a.runs or {})
+    end,
+
+    -- Where a single purchase key showed up: one entry per run that bought it, with the blind.
+    -- set = "Voucher" reads node.shop.vouchers; everything else reads node.shop.items.
+    purchase_nodes = function(key, set)
+        local out = {}
+        if not key then return out end
+        local a = archive()
+        for _, summary in ipairs(a and a.runs or {}) do
+            local full = load_run_detail(summary)
+            local hits = {}
+            for _, node in ipairs(full and full.nodes or {}) do
+                local count = 0
+                for _, item in ipairs(node.shop and node.shop.items or {}) do
+                    if item.key == key then
+                        local matched
+                        if set == "Voucher" then
+                            matched = item.kind == "redeem"
+                        elseif set == "Tarot" or set == "Planet" or set == "Booster" then
+                            matched = item.kind == "use" and item.set == set
+                        else
+                            matched = item.kind == "buy"
+                        end
+                        if matched then count = count + 1 end
+                    end
+                end
+                if count > 0 then
+                    hits[#hits + 1] = { label = node.label, ante = node.ante, slot = node.slot, count = count }
+                end
+            end
+            if #hits > 0 then
+                out[#out + 1] = { id = full.id, seed = full.seed, deck_key = full.deck_key, hits = hits }
+            end
+        end
+        return out
+    end,
+}
