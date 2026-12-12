@@ -1,31 +1,16 @@
 # Balatro Run Archive
 
-对局记录器采集每注的得分、金币、牌型、商店报价和消费。对局历史与账本读取同一份档案。
+对局历史是 Balatro 的局后复盘界面。它通过独立记录器读取当前档位的档案，展示胜负、连胜、卡组统计、每个盲注的出牌和商店明细。可打开过去一局并复制种子，也可以把档案导出为 JSON 或 CSV。
 
-## 安装 Lovely
+## 安装与使用
 
-对局记录器、对局历史和账本都可以由 Lovely 直接加载。安装和测试使用 Lovely 0.10.0。
+1. 安装 Lovely。Windows 上把 `version.dll` 放入 `Balatro.exe` 所在目录。已在 Lovely 0.10.0 下测试，Steamodded 可选。[Lovely 下载](https://github.com/ethangreen-dev/lovely-injector/releases)
+2. 安装 Balatro Archive Recorder **1.0.1 或以上**和对局历史。解压后，把各自的模组文件夹放入 `%APPDATA%\Balatro\Mods`，确保每个文件夹内能直接找到 `lovely.toml`。[记录器](https://github.com/haotiangod/BalatroArchiveRecorder) · [对局历史下载](https://github.com/haotiangod/BalatroRunArchive/releases/latest)
+3. 重启游戏，在选项菜单选择「对局历史」。
 
-1. 打开 <https://github.com/ethangreen-dev/lovely-injector/releases>
-2. 下最新的 `lovely-x86_64-pc-windows-msvc.zip`
-3. 解压，把里面的 `version.dll` 复制到游戏根目录
+想一次装齐，可从发布页下载 `BalatroArchiveSuite-2.0.0.zip`，包内有三个模组。账本也可按需单独安装。升级时把新文件复制到同名模组目录即可，已有档案可以继续读取。[整合包](https://github.com/haotiangod/BalatroRunArchive/releases/latest) · [账本浏览器](https://github.com/haotiangod/BalatroArchiveBrowser)
 
-游戏根目录 = 和 `Balatro.exe` 同一个文件夹，一般是
-`C:\Program Files (x86)\Steam\steamapps\common\Balatro\`
-
-4. 启动一次游戏再退出。在 `%APPDATA%\Balatro\Mods\lovely\log\` 查看 Lovely 的启动日志。
-
-> `%APPDATA%` 怎么打开：按 `Win + R`，输入 `%APPDATA%` 回车，进 `Balatro` 文件夹。
-
-## 装本体
-
-1. 安装对局记录器 1.0.1 或更新版本。记录器仓库目前需要访问权限。[对局记录器源码](https://github.com/haotiangod/BalatroArchiveRecorder)
-2. 解压 [两个界面的安装包](BalatroRunArchive.zip)，把 `BalatroRunArchive` 和 `BalatroArchiveBrowser` 复制到 `%APPDATA%\Balatro\Mods`，重启游戏。只需后台记录时，安装记录器即可。
-3. **Balatro Comfort Pack** 的内置历史模块应显示为 `external`，由对局记录器统一写入。
-
-## 完成确认
-
-在游戏的选项菜单打开「对局历史」。安装了账本浏览器时，也可以按 `B` 打开浏览器。
+如果同时启用了 Balatro Comfort Pack，确认其内置历史模块显示为 `external`，由独立记录器负责写入。
 
 ## 商店和卡包
 
@@ -102,34 +87,18 @@ CSV 用 UTF-8 带 BOM，Excel 直接双击打开不会乱码。
 | 结果 | 什么时候写 |
 |---|---|
 | 胜利 | 打完第 8 注 Boss 的瞬间，不管之后是否继续无尽。主判定用原版 `win_game()`；进入底注 9 也会补记一次，覆盖那些跳过了胜利画面的路径。进入 8-3 但没打过不算 |
-| 失败 | 血耗尽 |
+| 失败 | 盲注失败并结束游戏 |
 | 未知 | 开了下一局、上一局没结果。会中断连胜，但不计入胜负场次。这类局的信息从打得最远的那个盲注回填，不会停在开局时的底注 1 / 回合 0。**正在进行的那一局不算未知，也不进任何统计** |
 
-## 已知问题
+## 常见问题
 
-- **单盲注详情页分两段**：「对局内」先列前 3 手的牌型和得分，「商店内」列买卖和获得；只要这一注打过牌，就出现「查看每手」，进入独立页面看每一手的具体扑克（花色 + 点数），每页 8 条。盲注详情页本身按 14 行一页翻页，段里的动作跟着整页走
-- **异常才打印的保险丝**：某个盲注的商店动作超过 200 条、或单局文件超过 2 MB 时，在日志里报一次；不丢数据、不截断，正常情况下不会看到
-- **最后一注后面的商店只记明细**：买了什么、用了什么会记下来，但「开包数 / 重掷数 / 购买数」这几个汇总要等下一个盲注开始才算，所以最后一家的这三个数字是 0
-- **卡包名是写死的中文**：游戏本体没给卡包做本地化，15 个名字硬编码在 `run_archive.lua` 里
-- **塔罗生成物只追这几种**：审判、灵魂、皇帝、女祭司、愚者用掉之后生成的东西，会记在「使用」那一行后面。女皇不加进来是因为它不生成卡（只给两张牌加 Mult），其余塔罗的牌面转换也不追
-- **跳过盲注也有格子**：跳过后会建一个「· 跳过」节点，点进去是获得的标签和标签送出的包/小丑；标签送钱、送优惠券不单独记
-- **包内直接用掉会记两行**：在包里对一张塔罗/星球点「使用」（不是「选择」）时，先记「使用 包 → 获得 xx」，再记「使用 xx → 获得 …」，这样能看出这张牌是从哪个包来的
-- **每个盲注都存一份开场阵容**：节点里的 `jokers` 字段是这一注开始时的小丑 key 列表，只在存档里，界面不显示。用它算「某张小丑待了几注」不需要配对买卖，被销毁、被吃、变形的卡下一注自然消失；同一家商店里买了又立刻卖掉的不会出现在任何快照里，只能从买卖行看出来
+- **旧对局的盲注明细为什么较少？** 详情会显示档案里已有的数据。较早版本写入的档案可能只有购买和使用记录。
+- **为什么有一局显示「未知」？** 开始新局后，上一局若没有结算结果会显示为未知。它会中断连胜。进行中的对局仍显示在列表里，结算前不计入胜率。
+- **为什么有时最后一家商店的汇总为零？** 商店交易明细逐笔记录，开包、重掷与购买的汇总在进入下个盲注时结算。
+- **遇到缺记录或启动问题？** 请提供游戏、Lovely、记录器与历史界面的版本、复现步骤和相关日志。Windows 上的 Lovely 日志位于 `%APPDATA%\Balatro\Mods\lovely\log`。[提交 Issue](https://github.com/haotiangod/BalatroRunArchive/issues)
 
-## 许可证
+## 开发与许可
 
-本项目按 **GPL-3.0** 分发，完整许可证见包内的 `LICENSE`。
+对局历史界面由 tinycat 从 ZhiSunian 的 Balatro Comfort Pack 对局历史模块移植。当前 UI 在 `BalatroRunArchive/run_archive.lua`，采集与写盘由记录器维护，账本界面在自己的仓库维护。[原始项目](https://github.com/kekeasure/balatro-custom-mods) · [架构说明](docs/architecture.md)
 
-`run_archive.lua` 来自 **Balatro Comfort Pack**（原作者 ZhiSunian，仓库
-<https://github.com/kekeasure/balatro-custom-mods>），该 mod 使用 GPL-3.0。
-
-本版对原 `BalatroComfortPack/modules/run_history.lua` 做了这些修改：
-
-- 对局数据从 `profile.jkr` 改存到 `comfort-run-history\` 下，一局一个文件
-- 新增按盲注节点的数据采集（得分、金币、剩余手牌、牌型、商店消费）
-- 详情页加了「按底注」页签
-- 其余逻辑未改动
-
-按 GPL-3.0 要求，完整源代码随包提供，就是 `BalatroRunArchive\run_archive.lua`，未做任何混淆或剥离。
-
-技术实现细节见同目录的 `NOTES-FOR-AI.md`。
+本项目采用 GPL-3.0，完整源码随安装包提供。[完整许可证](LICENSE)

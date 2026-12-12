@@ -1,6 +1,6 @@
 # 对局档案架构
 
-对局记录器依赖 Lovely，统一采集游戏事件和维护档案。对局历史与账本通过共享 API 查询摘要、单局报告和盲注记录，并复用记录器的交易分类。商店报价和卡包候选归入盲注明细。记录器在独立仓库维护并安装。[对局记录器源码](https://github.com/haotiangod/BalatroArchiveRecorder)
+对局记录器依赖 Lovely，统一采集游戏事件和维护档案。对局历史与账本通过共享 API 查询摘要、单局报告和盲注记录，并复用记录器的交易分类。商店报价和卡包候选归入盲注明细。三个模组在各自的仓库维护。[对局记录器](https://github.com/haotiangod/BalatroArchiveRecorder) · [账本浏览器](https://github.com/haotiangod/BalatroArchiveBrowser)
 
 每个档位有独立索引。每局目录含报告和按局内顺序保存的盲注文件。报告引用盲注版本，写盘先保存节点，再更新报告，最后更新索引。盲注标签用于显示和分组，局内序号用于定位。报告与索引可独立读取，跨局统计只读取各局报告中的交易条目。
 
