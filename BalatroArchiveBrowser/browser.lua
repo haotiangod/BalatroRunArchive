@@ -1,7 +1,7 @@
 -- Archive Browser 0.1.1 -- two views over the run archive's purchases:
 --   Overview : aggregated card grid per set (what vanilla's collection looks like)
 --   By blind : run -> blind -> what was bought in that blind
--- Reads BalatroRunArchive's read-only API (RunArchive.api). Nothing here parses the archive files.
+-- Reads the recorder's shared API.
 
 local Browser = rawget(_G, "BalatroArchiveBrowser") or {}
 _G.BalatroArchiveBrowser = Browser
@@ -58,13 +58,13 @@ end
 
 local api_warned = false
 local function api()
-    local mod = rawget(_G, "BalatroRunArchive")
+    local mod = rawget(_G, "BalatroArchiveRecorder")
     local a = mod and mod.api or nil
     if not a then return nil end
-    if tonumber(a.version) ~= 1 then
+    if tonumber(a.version) ~= 2 or type(a.purchase_set) ~= "function" then
         if not api_warned then
             api_warned = true
-            print("[BalatroArchiveBrowser] Archive API v" .. tostring(a.version) .. " is not supported (expected 1)")
+            print("[BalatroArchiveBrowser] Archive Recorder 1.0.1 or later is required (API v2)")
         end
         return nil
     end
@@ -120,11 +120,8 @@ end
 local function make_card(key, on_click)
     if not (Card and G and G.P_CENTERS and G.P_CENTERS[key]) then return nil end
     local center = G.P_CENTERS[key]
-    local params = { bypass_discovery_center = true, bypass_discovery_ui = true, bypass_lock = true }
-    if not (center.set == "Joker" or center.set == "Voucher" or center.set == "Tarot"
-        or center.set == "Planet" or center.set == "Spectral") then
-        params.playing_card = true
-    end
+    local params = { bypass_discovery_center = true, bypass_discovery_ui = true, bypass_lock = true,
+        bypass_back = G.P_CENTERS.b_red.pos }
     local card = Card(0, 0, G.CARD_W * SCALE, G.CARD_H * SCALE, nil, center, params)
     if not card then return nil end
     card.facing = "front"
@@ -296,7 +293,7 @@ local function overview_rows(a)
 end
 
 -- ===== by blind: run -> blind -> purchases in that blind =====
-local function node_purchase_items(node)
+local function node_purchase_items(a, node)
     local items, seen = {}, {}
     local function add(set, key, name)
         if not key then return end
@@ -308,17 +305,9 @@ local function node_purchase_items(node)
         seen[id].count = seen[id].count + 1
     end
     local shop = node.shop or {}
-    for _, item in ipairs(shop.items or {}) do
-        local set = item.set
-        -- Jokers/Spectrals: bought. Tarot/Planet: used (a bought-but-unused card must not count).
-        -- Booster packs: a "use" at the moment they are opened. Vouchers: only when redeemed.
-        if set == "Voucher" then
-            if item.kind == "redeem" then add(set, item.key, item.name) end
-        elseif set == "Tarot" or set == "Planet" or set == "Booster" then
-            if item.kind == "use" then add(set, item.key, item.name) end
-        elseif item.kind == "buy" then
-            add(set or "Other", item.key, item.name)
-        end
+    for _, item in ipairs(node.items or shop.items or {}) do
+        local set = a.purchase_set(item)
+        if set then add(set, item.key, item.name) end
     end
     table.sort(items, function(x, y) return x.count > y.count end)
     return items
@@ -345,7 +334,7 @@ end
 -- One pass over the archive, cached by run count.
 local function build_aggregate(a)
     local runs = a.runs()
-    local key = tostring(#runs) .. ":" .. tostring(runs[1] and runs[1].id or 0)
+    local key = a.revision()
     local cache = Browser.agg_cache
     if cache and cache.key == key then return cache.data end
 
@@ -357,10 +346,10 @@ local function build_aggregate(a)
             by_deck[deck] = {}
             decks[#decks + 1] = { key = deck, name = deck_name(deck, summary.deck_name or deck) }
         end
-        local full = a.load(summary.id)
+        local full = a.report(summary.id)
         for _, node in ipairs(full and full.nodes or {}) do
             local label = tostring(node.label or "?")
-            local items = node_purchase_items(node)
+            local items = node_purchase_items(a, node)
             if #items > 0 then
                 local targets = { merged, by_deck[deck] }
                 for _, tgt in ipairs(targets) do
@@ -668,7 +657,7 @@ local function run_rows(a)
         return rows
     end
 
-    local run = a.load(Browser.run_id)
+    local run = a.report(Browser.run_id)
     if not run or not run.nodes or #run.nodes == 0 then
         rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = { text_node(t("empty_run"), 0.26) } }
     elseif not Browser.node_label then
@@ -682,7 +671,7 @@ local function run_rows(a)
                 local node = run.nodes[j]
                 local func = "archivebrowser_node_" .. tostring(j)
                 G.FUNCS[func] = function()
-                    Browser.node_label = node.label
+                    Browser.node_label = j
                     Browser.node_page = 1
                     Browser.reopen()
                 end
@@ -691,14 +680,11 @@ local function run_rows(a)
             rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.03 }, nodes = line }
         end
     else
-        local node
-        for _, n in ipairs(run.nodes) do
-            if n.label == Browser.node_label then node = n break end
-        end
+        local node = a.blind(run.id, Browser.node_label)
         rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = {
             text_node("#" .. tostring(run.id) .. "  " .. tostring(Browser.node_label), 0.3, G.C.UI.TEXT_LIGHT, true)
         }}
-        local items = node and node_purchase_items(node) or {}
+        local items = node and node_purchase_items(a, node) or {}
         local tab_row = set_tab_row(items, "blind_set", "archivebrowser_blindset")
         if tab_row then rows[#rows + 1] = tab_row end
         items = filter_by_set(items, "blind_set")

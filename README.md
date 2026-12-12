@@ -1,10 +1,10 @@
 # Balatro Run Archive
 
-对局历史记录 mod。一局一个文件，记录每注的得分、金币、牌型和商店消费。
+对局记录器采集每注的得分、金币、牌型、商店报价和消费。对局历史与账本读取同一份档案。
 
 ## 安装 Lovely
 
-Run Archive 和 Archive Browser 都可以由 Lovely 直接加载。安装和测试使用 Lovely 0.10.0。
+对局记录器、对局历史和账本都可以由 Lovely 直接加载。安装和测试使用 Lovely 0.10.0。
 
 1. 打开 <https://github.com/ethangreen-dev/lovely-injector/releases>
 2. 下最新的 `lovely-x86_64-pc-windows-msvc.zip`
@@ -19,18 +19,17 @@ Run Archive 和 Archive Browser 都可以由 Lovely 直接加载。安装和测�
 
 ## 装本体
 
-1. 下载并解压 [双模组安装包](BalatroRunArchive.zip)，把 `BalatroRunArchive` 和 `BalatroArchiveBrowser` 两个文件夹复制到 `%APPDATA%\Balatro\Mods`。只需记录对局时，只复制 `BalatroRunArchive`。浏览器通过 Run Archive 的 v1 API 读取历史。
-2. 如果装了 **Balatro Comfort Pack**，它检测到独立版 `BalatroRunArchive` 后会停用内置的 `run_history`，配置页显示为 `external`。
-
-3. 完全退出游戏再启动
+1. 安装对局记录器 1.0.1 或更新版本。记录器仓库目前需要访问权限。[对局记录器源码](https://github.com/haotiangod/BalatroArchiveRecorder)
+2. 解压 [两个界面的安装包](BalatroRunArchive.zip)，把 `BalatroRunArchive` 和 `BalatroArchiveBrowser` 复制到 `%APPDATA%\Balatro\Mods`，重启游戏。只需后台记录时，安装记录器即可。
+3. **Balatro Comfort Pack** 的内置历史模块应显示为 `external`，由对局记录器统一写入。
 
 ## 确认装好了
 
 在游戏的选项菜单打开「对局历史」。安装了账本浏览器时，也可以按 `B` 打开浏览器。
 
-## 此次移植
+## 商店和卡包
 
-Lovely 加载两个模块，保留 Steamodded 环境下的模组菜单和浏览器快捷键集成。Run Archive 沿用每档一个索引、每局一个文件的存储方式。以 `ANKH2026` 在 Balatro 1.0.1o 中对照测试时，单独使用 Lovely 加载这两个统计模组得到与原版相同的起手牌、Ankh 复制对象和测试节点随机状态。
+在对局详情的「按底注」页打开某个盲注，向后翻页可查看该盲注之后的初始报价、重掷报价和打开的卡包候选。旧对局继续显示原有的购买和使用记录。账本的购买统计沿用原来的行为口径。
 
 ## 数据存在哪
 
@@ -39,12 +38,12 @@ Lovely 加载两个模块，保留 Steamodded 环境下的模组菜单和浏览�
     p1\              存档位 1
     p2\              存档位 2
     p3\              存档位 3
-        index.lua    这个档全部对局的摘要
-        runs\1.lua   这一局完整数据
-        runs\2.lua
+        index.data       对局摘要
+        runs\1\report.data   单局概览及盲注目录
+        runs\1\blinds\       按局内序号存放盲注明细
 ```
 
-账本跟着游戏里的存档位走：P1 / P2 / P3 各记各的，切到哪个档就只显示那个档的记录。都是文本文件，可以直接打开看。删掉某个 `runs\N.lua` 不会让游戏崩溃，那一局只是点不进详情。
+P1 / P2 / P3 各自保存记录。新版直接读取数据文件，可读旧版 `index.lua` 和 `runs/N.lua`。正常升级无需批量转换。盲注标签可重复，局内序号区分每次出现的位置。
 
 ## 导出成 JSON / CSV（做统计用）
 

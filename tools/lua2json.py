@@ -277,6 +277,22 @@ def find_default_dir():
     return None
 
 
+def load_run(data_dir, entry):
+    run_id = int(entry['id'])
+    if entry.get('storage') != 2:
+        return load_lua(os.path.join(data_dir, 'runs', '%s.lua' % run_id))
+    folder = os.path.join(data_dir, 'runs', str(run_id))
+    report = load_lua(os.path.join(folder, 'report.data'))
+    nodes = []
+    for node in report.get('nodes') or []:
+        name = node['file']
+        if os.path.basename(name) != name:
+            raise ValueError('invalid blind file name')
+        nodes.append(load_lua(os.path.join(folder, 'blinds', name)))
+    report['nodes'] = nodes
+    return report
+
+
 def main(argv):
     data_dir = argv[1] if len(argv) > 1 else find_default_dir()
     if not data_dir:
@@ -289,9 +305,11 @@ def main(argv):
     out_dir = argv[2] if len(argv) > 2 else os.path.join(data_dir, 'export')
     os.makedirs(out_dir, exist_ok=True)
 
-    index_path = os.path.join(data_dir, 'index.lua')
+    index_path = os.path.join(data_dir, 'index.data')
     if not os.path.exists(index_path):
-        print('no index.lua in %s' % data_dir)
+        index_path = os.path.join(data_dir, 'index.lua')
+    if not os.path.exists(index_path):
+        print('no archive index in %s' % data_dir)
         return 2
 
     index = load_lua(index_path)
@@ -302,13 +320,11 @@ def main(argv):
     skipped = 0
     for entry in entries:
         run_id = entry.get('id')
-        detail_path = os.path.join(data_dir, 'runs', '%s.lua' % run_id)
-        if os.path.exists(detail_path):
-            try:
-                runs.append(load_lua(detail_path))
-                continue
-            except Exception as exc:  # keep the summary rather than losing the row
-                print('warn: %s unreadable (%s), using summary' % (detail_path, exc))
+        try:
+            runs.append(load_run(data_dir, entry))
+            continue
+        except (OSError, KeyError, ValueError) as exc:
+            print('warn: run %s unreadable (%s), using summary' % (run_id, exc))
         runs.append(entry)
         skipped += 1
 
