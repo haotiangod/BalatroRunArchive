@@ -23,7 +23,7 @@
 2. 解压 [两个界面的安装包](BalatroRunArchive.zip)，把 `BalatroRunArchive` 和 `BalatroArchiveBrowser` 复制到 `%APPDATA%\Balatro\Mods`，重启游戏。只需后台记录时，安装记录器即可。
 3. **Balatro Comfort Pack** 的内置历史模块应显示为 `external`，由对局记录器统一写入。
 
-## 确认装好了
+## 完成确认
 
 在游戏的选项菜单打开「对局历史」。安装了账本浏览器时，也可以按 `B` 打开浏览器。
 
