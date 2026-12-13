@@ -31,6 +31,9 @@ RunArchive.final_pages = RunArchive.final_pages or {}
 
 local LIST_PAGE_SIZE = 5
 local DECK_PAGE_SIZE = 6
+local FILTER_PAGE_SIZE = 15
+local PANEL = HEX("476881")
+local SELECTED = HEX("259C79")
 -- One blind is normally a handful of hands and a handful of shop actions; 8 per page keeps both
 -- sections readable without turning the detail page into a wall of text.
 local NODE_LIST_PAGE_SIZE = 8
@@ -148,6 +151,7 @@ local text = {
         jokers = "Jokers",
         consumables = "Consumables",
         deck_cards = "Deck cards",
+        playing_cards = "Playing cards",
         vouchers = "Vouchers",
         tags = "Tags",
         hands = "Played / discarded",
@@ -268,6 +272,7 @@ local text = {
         jokers = "小丑牌",
         consumables = "消耗牌",
         deck_cards = "牌组",
+        playing_cards = "扑克牌",
         vouchers = "优惠券",
         tags = "标签",
         hands = "出牌 / 弃牌",
@@ -388,6 +393,7 @@ local text = {
         jokers = "小丑牌",
         consumables = "消耗牌",
         deck_cards = "牌組",
+        playing_cards = "撲克牌",
         vouchers = "優惠券",
         tags = "標籤",
         hands = "出牌 / 棄牌",
@@ -663,11 +669,16 @@ local function localized_deck(run)
     return localized_name(run.deck_key, run.deck_set or "Back", run.deck_name or run.deck_key or "-")
 end
 
+local function stake_center(value)
+    local stakes = G.P_CENTER_POOLS and G.P_CENTER_POOLS.Stake
+    return stakes and stakes[tonumber(value) or value]
+end
+
 local function localized_stake(run)
     if not run or not run.stake then return "-" end
-    local stake_center = G and G.P_CENTER_POOLS and G.P_CENTER_POOLS.Stake and G.P_CENTER_POOLS.Stake[run.stake] or nil
-    if stake_center then
-        return localized_name(stake_center.key, stake_center.set or "Stake", stake_center.name)
+    local center = stake_center(run.stake)
+    if center then
+        return localized_name(center.key, center.set or "Stake", center.name)
     end
     return loc("stake") .. " " .. tostring(run.stake)
 end
@@ -1067,7 +1078,7 @@ local function compute_stats(runs)
         -- A bucket is created for every run, including unknown ones, so the second rate below can
         -- count them in the denominator. Rows with no finished run are dropped after the loop, which
         -- keeps the list meaning what it did before: decks you have actually completed a run on.
-        deck_stats[deck_key] = deck_stats[deck_key] or { name = localized_deck(run), wins = 0, total = 0, unknown = 0 }
+        deck_stats[deck_key] = deck_stats[deck_key] or { key = run.deck_key, name = localized_deck(run), wins = 0, total = 0, unknown = 0 }
 
         if won or lost then
             stats.finished = stats.finished + 1
@@ -1159,6 +1170,29 @@ function secondary_colour()
     return G.C.UI.TEXT_LIGHT or G.C.WHITE
 end
 
+-- A passive sprite keeps previews independent of live Card state and input handling.
+local function preview_icon(center, height)
+    if not center or type(center.pos) ~= "table" or not center.pos.x or not center.pos.y then return end
+    local chip = center.set == "Stake"
+    local atlas_name = center.atlas or (chip and "chips") or (center.set == "Back" and "centers") or center.set
+    local atlas = G.ASSET_ATLAS[atlas_name]
+    if not atlas then return end
+    local sprite = Sprite(0, 0, chip and height or height * 0.74, height, atlas, center.pos)
+    sprite.states.collide.can = false
+    sprite.states.drag.can = false
+    return {n = G.UIT.O, config = {object = sprite}}
+end
+
+local function short_name(name, limit)
+    local width, last = 0, 0
+    for char in name:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+        width = width + (#char > 1 and 2 or 1)
+        if width > limit then return name:sub(1, last) .. "…" end
+        last = last + #char
+    end
+    return name
+end
+
 local function row_text(left, right, scale)
     return { n = G.UIT.R, config = { align = "cm", padding = 0.025 }, nodes = {
         { n = G.UIT.C, config = { align = "cr", minw = 2.35, maxw = 2.35, padding = 0.02 }, nodes = {
@@ -1235,47 +1269,47 @@ local function stake_filter_value(run)
     return tostring(run and (run.stake or "-") or "-")
 end
 
+local function sorted_filter_options(options)
+    table.sort(options, function(a, b)
+        if a.order ~= b.order then return a.order < b.order end
+        if a.label ~= b.label then return a.label < b.label end
+        return a.value < b.value
+    end)
+    table.insert(options, 1, {value = "all", label = loc("all")})
+    return options
+end
+
 local function deck_filter_options(runs)
-    local options = { { value = "all", label = loc("all") } }
+    local options = {}
     local seen = { all = true }
     if type(runs) == "table" then
         for _, run in ipairs(runs) do
             local value = deck_filter_value(run)
             if not seen[value] then
                 seen[value] = true
-                options[#options + 1] = { value = value, label = localized_deck(run) }
+                local center = G.P_CENTERS[run.deck_key]
+                options[#options + 1] = { value = value, label = localized_deck(run), center = center,
+                    order = tonumber(center and center.order) or math.huge }
             end
         end
     end
-    table.sort(options, function(a, b)
-        if a.value == "all" then return true end
-        if b.value == "all" then return false end
-        return tostring(a.label) < tostring(b.label)
-    end)
-    return options
+    return sorted_filter_options(options)
 end
 
 local function stake_filter_options(runs)
-    local options = { { value = "all", label = loc("all") } }
+    local options = {}
     local seen = { all = true }
     if type(runs) == "table" then
         for _, run in ipairs(runs) do
             local value = stake_filter_value(run)
             if not seen[value] then
                 seen[value] = true
-                options[#options + 1] = { value = value, label = localized_stake(run) }
+                options[#options + 1] = { value = value, label = localized_stake(run), center = stake_center(run.stake),
+                    order = tonumber(value) or math.huge }
             end
         end
     end
-    table.sort(options, function(a, b)
-        if a.value == "all" then return true end
-        if b.value == "all" then return false end
-        local na = tonumber(a.value)
-        local nb = tonumber(b.value)
-        if na and nb and na ~= nb then return na < nb end
-        return tostring(a.label) < tostring(b.label)
-    end)
-    return options
+    return sorted_filter_options(options)
 end
 
 local function option_label(options, value)
@@ -1528,14 +1562,21 @@ local function create_run_row(run)
     local scale = is_chinese_language() and 0.26 or 0.23
     local result_colour = (run.result == "win" or run.result == "endless_loss") and G.C.GREEN
         or (run.result == "loss" and G.C.RED or G.C.ORANGE)
-    local summary = localized_deck(run) .. " / " .. localized_stake(run)
+    local deck = localized_deck(run)
+    local stake = localized_stake(run)
+    local summary = two_line_cell(short_name(deck, 18) .. " / " .. short_name(stake, 16),
+        run.started_at or "-", 4.8, scale)
+    local deck_icon = preview_icon(G.P_CENTERS[run.deck_key], 0.64)
+    if deck_icon then
+        summary = {n = G.UIT.C, config = {align = "cl", padding = 0.04}, nodes = {deck_icon, summary}}
+    end
     local progress = loc("ante") .. " " .. tostring(run.final_ante or "-") .. " / " .. result_label(run)
 
     return { n = G.UIT.R, config = { align = "cm", padding = 0.05, r = 0.08, colour = G.C.UI.TRANSPARENT_DARK }, nodes = {
         { n = G.UIT.C, config = { align = "cl", minw = 1.05, maxw = 1.05, padding = 0.04 }, nodes = {
             text_node("#" .. tostring(run.id), scale, G.C.UI.TEXT_LIGHT, true)
         }},
-        two_line_cell(summary, run.started_at or "-", 4.6, scale, G.C.UI.TEXT_LIGHT, G.C.UI.TEXT_LIGHT),
+        summary,
         two_line_cell(progress, loc("seed") .. ": " .. tostring(run.seed or "-"), 3.5, scale, result_colour, G.C.UI.TEXT_LIGHT),
         simple_button(loc("detail"), detail_func, G.C.BLUE, 1.1)
     }}
@@ -1547,20 +1588,16 @@ local function archive_tab_button(label, tab)
 end
 
 local function filter_button(label, value, func, minw, id)
-    return simple_button(label .. ": " .. tostring(value or loc("all")), func, G.C.BLUE, minw or 2.45,
+    return simple_button(label .. ": " .. tostring(value or loc("all")), func, RunArchive.filter_open == id and SELECTED or G.C.BLUE, minw or 2.45,
         is_chinese_language() and 0.27 or 0.24, id)
 end
 
 -- Dropdown state: which filter's option list is open, if any. Clicking the same filter button
 -- again closes it, and picking an option closes it and applies the value.
-local function filter_options(kind, runs)
+local function filter_options(kind)
     local out = {}
     if kind == "result" then
         for _, value in ipairs(result_filter_order) do out[#out + 1] = { value = value, label = filter_result_label(value) } end
-    elseif kind == "deck" then
-        out = deck_filter_options(runs)
-    elseif kind == "stake" then
-        out = stake_filter_options(runs)
     else
         for _, value in ipairs(sort_order) do out[#out + 1] = { value = value, label = sort_label(value) } end
     end
@@ -1577,7 +1614,12 @@ end
 G.FUNCS.runarchive_open_filter = function(e)
     local kind = e and e.config and e.config.id
     if not kind then return end
-    RunArchive.filter_open = (RunArchive.filter_open == kind) and nil or kind
+    if RunArchive.filter_open == kind then
+        RunArchive.filter_open = nil
+    else
+        RunArchive.filter_open = kind
+    end
+    RunArchive.filter_page = nil
     RunArchive.page_jump = false
     reopen_archive()
 end
@@ -1596,6 +1638,55 @@ G.FUNCS.runarchive_pick_filter = function(e)
     reopen_archive()
 end
 
+local function visual_filter_rows(rows, options, kind, picked)
+    local pages = math.max(1, math.ceil((#options - 1) / FILTER_PAGE_SIZE))
+    if not RunArchive.filter_page then
+        RunArchive.filter_page = 1
+        for i = 2, #options do
+            if options[i].value == picked then
+                RunArchive.filter_page = math.ceil((i - 1) / FILTER_PAGE_SIZE)
+                break
+            end
+        end
+    end
+    local page = math.min(RunArchive.filter_page, pages)
+    local first = (page - 1) * FILTER_PAGE_SIZE + 2
+    local last = math.min(#options, first + FILTER_PAGE_SIZE - 1)
+    rows[#rows + 1] = {n = G.UIT.R, config = {align = "cm", padding = 0.05}, nodes = {
+        simple_button(loc("all"), "runarchive_pick_filter", picked == "all" and SELECTED or PANEL, 3.7, 0.27, kind, "all")
+    }}
+    for i = first, last, 3 do
+        local line = {}
+        for j = i, math.min(i + 2, last) do
+            local opt = options[j]
+            local label = short_name(opt.label, 20)
+            local cell = simple_button(label, "runarchive_pick_filter", opt.value == picked and SELECTED or PANEL,
+                3.7, 0.27, kind, opt.value)
+            cell.config.minh = 0.76
+            if label ~= opt.label then cell.config.on_demand_tooltip = {text = {opt.label}} end
+            local icon = preview_icon(opt.center, 0.62)
+            if icon then table.insert(cell.nodes, 1, icon) end
+            line[#line + 1] = cell
+        end
+        rows[#rows + 1] = {n = G.UIT.R, config = {align = "cm", padding = 0.06}, nodes = line}
+    end
+    if pages > 1 then
+        G.FUNCS.runarchive_filter_prev = function()
+            RunArchive.filter_page = math.max(1, page - 1)
+            reopen_archive()
+        end
+        G.FUNCS.runarchive_filter_next = function()
+            RunArchive.filter_page = math.min(pages, page + 1)
+            reopen_archive()
+        end
+        rows[#rows + 1] = {n = G.UIT.R, config = {align = "cm", padding = 0.05}, nodes = {
+            simple_button(loc("prev"), "runarchive_filter_prev", page > 1 and PANEL or G.C.UI.BACKGROUND_INACTIVE),
+            text_node(fill(loc("section_page"), page, pages), 0.26),
+            simple_button(loc("next"), "runarchive_filter_next", page < pages and PANEL or G.C.UI.BACKGROUND_INACTIVE)
+        }}
+    end
+end
+
 local function stats_line(label, value)
     return row_text(label, value, is_chinese_language() and 0.28 or 0.25)
 end
@@ -1611,11 +1702,9 @@ local function rate_pair(rate, rate_all, wins, finished, all)
 end
 
 -- ===== Purchases =====
--- Only shop purchases: node.shop.items entries with kind == "buy". Cards obtained from packs,
--- tags or jokers are deliberately NOT counted (user decision, 12-10) -- mixing them into a
--- "bought" number makes it meaningless.
+-- The recorder provides category-specific counts and the ordered keys.
 local PURCHASE_SET_ORDER = { "Joker", "Tarot", "Planet", "Spectral", "Voucher", "Booster" }
-local PURCHASE_PAGE_SIZE = 7
+local PURCHASE_PAGE_SIZE = 12
 
 local function purchase_set_label(set)
     if set == "Joker" then return loc("jokers") end
@@ -1624,6 +1713,7 @@ local function purchase_set_label(set)
     if set == "Spectral" then return loc("spectral_cards") end
     if set == "Voucher" then return loc("vouchers") end
     if set == "Booster" then return loc("booster_packs") end
+    if set == "Default" then return loc("playing_cards") end
     return tostring(set)
 end
 
@@ -1639,8 +1729,7 @@ local function create_purchase_rows()
         if not known then sets[#sets + 1] = set end
     end
 
-    local chosen = RunArchive.purchase_set
-    if not chosen or not data[chosen] then chosen = sets[1] end
+    local chosen = RunArchive.purchase_set or sets[1]
     RunArchive.purchase_set = chosen
 
     local buttons = {}
@@ -1666,10 +1755,23 @@ local function create_purchase_rows()
     RunArchive.purchase_page = math.max(1, math.min(RunArchive.purchase_page or 1, pages))
     local page = RunArchive.purchase_page
     local first = ((page - 1) * PURCHASE_PAGE_SIZE) + 1
-    for i = first, math.min(#bucket.order, first + PURCHASE_PAGE_SIZE - 1) do
-        local item = bucket.items[bucket.order[i]]
-        local name = item.key and localized_name(item.key, chosen, item.name) or tostring(item.name or "?")
-        rows[#rows + 1] = row_text(name, "×" .. tostring(item.count), is_chinese_language() and 0.26 or 0.23)
+    local last = math.min(#bucket.order, first + PURCHASE_PAGE_SIZE - 1)
+    for i = first, last, 3 do
+        local line = {}
+        for j = i, math.min(i + 2, last) do
+            local item = bucket.items[bucket.order[j]]
+            local name = localized_name(item.key, chosen, item.name or item.key or "?")
+            local label = short_name(name, 18)
+            local cell = {n = G.UIT.C, config = {
+                align = "cm", padding = 0.08, minw = 3.75, minh = 1.02, r = 0.08, colour = PANEL
+            }, nodes = {}}
+            if label ~= name then cell.config.on_demand_tooltip = {text = {name}} end
+            local icon = preview_icon(G.P_CENTERS[item.key], 0.9)
+            if icon then cell.nodes[1] = icon end
+            cell.nodes[#cell.nodes + 1] = two_line_cell(label, "×" .. item.count, 2.65, 0.27, G.C.WHITE, G.C.MONEY)
+            line[#line + 1] = cell
+        end
+        rows[#rows + 1] = {n = G.UIT.R, config = {align = "cm", padding = 0.06}, nodes = line}
     end
 
     if pages > 1 then
@@ -1723,10 +1825,14 @@ local function create_stats_rows(stats)
         local first = ((page - 1) * DECK_PAGE_SIZE) + 1
         for i = first, math.min(#stats.deck_rows, first + DECK_PAGE_SIZE - 1) do
             local deck = stats.deck_rows[i]
-            rows[#rows + 1] = row_text(deck.name,
+            local row = row_text(short_name(deck.name, 14),
                 rate_pair(deck.rate, deck.rate_all, deck.wins, deck.total, deck.total + deck.unknown)
                     .. "  ·  " .. loc("deck_streak") .. " " .. tostring(deck.streak or 0),
                 is_chinese_language() and 0.26 or 0.23)
+            row.config.padding = 0.005
+            local icon = preview_icon(G.P_CENTERS[deck.key], 0.34)
+            if icon then table.insert(row.nodes[1].nodes, 1, icon) end
+            rows[#rows + 1] = row
         end
         if pages > 1 then
             G.FUNCS.runarchive_deck_prev = function()
@@ -1784,30 +1890,29 @@ function create_UIBox_run_archive()
     else
         rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = {
             filter_button(loc("filter_result"), filter_result_label(RunArchive.filter_result), "runarchive_open_filter", 2.35, "result"),
-            filter_button(loc("filter_deck"), option_label(deck_options, RunArchive.filter_deck), "runarchive_open_filter", 2.85, "deck"),
+            filter_button(loc("filter_deck"), short_name(option_label(deck_options, RunArchive.filter_deck), 18), "runarchive_open_filter", 2.85, "deck"),
             filter_button(loc("filter_stake"), option_label(stake_options, RunArchive.filter_stake), "runarchive_open_filter", 2.35, "stake"),
             filter_button(loc("sort"), sort_label(RunArchive.sort_mode), "runarchive_open_filter", 2.45, "sort")
         }}
 
         if RunArchive.filter_open then
-            -- Dropdown: two columns of options, the current one in green. The run list and its
-            -- pager are hidden while this is open, so a 15-deck list never pushes them off screen.
             local kind = RunArchive.filter_open
-            local options = filter_options(kind, all_runs)
             local picked = current_filter_value(kind)
-            for i = 1, #options, 2 do
-                local nodes = {}
-                for j = i, math.min(#options, i + 1) do
-                    local opt = options[j]
-                    nodes[#nodes + 1] = simple_button(opt.label, "runarchive_pick_filter",
-                        opt.value == picked and G.C.GREEN or G.C.BLUE, 3.5,
-                        is_chinese_language() and 0.26 or 0.23, kind, opt.value)
+            if kind == "deck" or kind == "stake" then
+                visual_filter_rows(rows, kind == "deck" and deck_options or stake_options, kind, picked)
+            else
+                local options = filter_options(kind)
+                for i = 1, #options, 2 do
+                    local nodes = {}
+                    for j = i, math.min(#options, i + 1) do
+                        local opt = options[j]
+                        nodes[#nodes + 1] = simple_button(opt.label, "runarchive_pick_filter",
+                            opt.value == picked and G.C.GREEN or G.C.BLUE, 3.5,
+                            is_chinese_language() and 0.26 or 0.23, kind, opt.value)
+                    end
+                    rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.03 }, nodes = nodes }
                 end
-                rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.03 }, nodes = nodes }
             end
-            rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.05 }, nodes = {
-                simple_button(loc("back"), "runarchive_open_filter", G.C.UI.BACKGROUND_INACTIVE, 1.4, nil, kind)
-            }}
         elseif RunArchive.page_jump then
             page_jump_rows(rows, pages, page)
         elseif #runs == 0 then
@@ -1833,12 +1938,12 @@ function create_UIBox_run_archive()
             }}
         end
 
-        if RunArchive.confirm_clear then
+        if not RunArchive.filter_open and RunArchive.confirm_clear then
             rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.08 }, nodes = {
                 simple_button(loc("confirm_clear"), "runarchive_clear_confirm", G.C.RED, 2.1),
                 simple_button(loc("cancel_clear"), "runarchive_clear_cancel", G.C.BLUE, 1.5)
             }}
-        else
+        elseif not RunArchive.filter_open then
             rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.08 }, nodes = {
                 simple_button(loc("clear_archive"), "runarchive_clear_request", #all_runs > 0 and G.C.RED or G.C.UI.BACKGROUND_INACTIVE, 2.2)
             }}
@@ -1847,7 +1952,7 @@ function create_UIBox_run_archive()
 
     return create_UIBox_generic_options({
         back_label = loc("back"),
-        back_func = "options",
+        back_func = RunArchive.filter_open and "runarchive_back_to_list" or "options",
         minw = 13.2,
         contents = rows
     })

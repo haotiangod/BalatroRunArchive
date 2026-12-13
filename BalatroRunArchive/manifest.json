@@ -8,7 +8,7 @@
   ],
   "description": "Run history and statistics from Balatro Archive Recorder.",
   "prefix": "runarchive",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "main_file": "main.lua",
   "dependencies": [
     "Lovely",
