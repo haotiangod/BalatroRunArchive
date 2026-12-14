@@ -4,15 +4,16 @@
   "display_name": "Run Archive / 对局历史（独立版）",
   "author": [
     "ZhiSunian (original Run History module)",
-    "tinycat (standalone port)"
+    "tinycat (standalone port)",
+    "Battle Records (history visuals and restart rules)"
   ],
-  "description": "Run history and statistics from Balatro Archive Recorder.",
+  "description": "Run history and statistics from Balatro Archive Recorder, with card-face previews, deck and hand-level views, and restart classification.",
   "prefix": "runarchive",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "main_file": "main.lua",
   "dependencies": [
     "Lovely",
-    "BalatroArchiveRecorder (>=1.0.1)"
+    "BalatroArchiveRecorder (>=1.1.0)"
   ],
   "badge_colour": "455A64",
   "badge_text_colour": "FFFFFF"
