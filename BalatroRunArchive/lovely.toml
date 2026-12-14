@@ -9,6 +9,30 @@ before = "main.lua"
 name = "balatro_run_archive.run_archive"
 
 [[patches]]
+[patches.module]
+source = "preview_card.lua"
+before = "main.lua"
+name = "balatro_run_archive.preview_card"
+
+[[patches]]
+[patches.module]
+source = "joker_view.lua"
+before = "main.lua"
+name = "balatro_run_archive.joker_view"
+
+[[patches]]
+[patches.module]
+source = "hand_view.lua"
+before = "main.lua"
+name = "balatro_run_archive.hand_view"
+
+[[patches]]
+[patches.module]
+source = "deck_view.lua"
+before = "main.lua"
+name = "balatro_run_archive.deck_view"
+
+[[patches]]
 [patches.pattern]
 target = "main.lua"
 pattern = "G:start_up()"

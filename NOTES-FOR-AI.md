@@ -4,6 +4,15 @@
 
 本文件面向要接手改这个 mod 的对象。读完应该能定位到任何一个采集点，并且知道哪些地方踩过坑。
 
+## 2026-12 合并 Battle Records 显示
+
+- 牌面、牌组和牌型等级由 `preview_card.lua`、`joker_view.lua`、`deck_view.lua`、`hand_view.lua` 负责；它们在 `lovely.toml` 中注册为独立模块，由 `run_archive.lua` 的适配层从 Recorder API 转换数据后调用。
+- 详情页统一通过 `show_archive` 原地替换内部 UIBox，只有第一次打开会触发原版 `overlay_menu` 动画。
+- 「最终状态」三个段用 `RunArchive.final_expanded` 做手风琴，同一时间只展开一段。
+- 「未操作盲注的重开计入弃局」开关保存在 `%APPDATA%\Balatro\run-archive-settings.txt`，默认关闭；未操作重开由 Recorder 的 `unplayed` 字段提供，旧记录按盲注节点数量推断。
+- 依赖 Recorder 1.1.0：开局/盲注快照、重开分类、牌型等级中的 chips、mult、visible 字段。
+- 显示层代码来自 Battle Records 的合并，许可证同为 GPL-3.0。
+
 ## 来源与许可
 
 从 `BalatroComfortPack/modules/run_history.lua` 复制改造。原 mod 仓库

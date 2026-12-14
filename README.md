@@ -2,13 +2,15 @@
 
 对局历史是 Balatro 的局后复盘界面。它通过独立记录器读取当前档位的档案，展示胜负、连胜、卡组统计、每个盲注的出牌和商店明细。可打开过去一局并复制种子，也可以把档案导出为 JSON 或 CSV。
 
+当前版本 **2.2.0**。
+
 ## 安装与使用
 
 1. 安装 Lovely。Windows 上把 `version.dll` 放入 `Balatro.exe` 所在目录。已在 Lovely 0.10.0 下测试，Steamodded 可选。[Lovely 下载](https://github.com/ethangreen-dev/lovely-injector/releases)
-2. 安装 Balatro Archive Recorder **1.0.1 或以上**和对局历史。解压后，把各自的模组文件夹放入 `%APPDATA%\Balatro\Mods`，确保每个文件夹内能直接找到 `lovely.toml`。[记录器](https://github.com/haotiangod/BalatroArchiveRecorder) · [对局历史下载](https://github.com/haotiangod/BalatroRunArchive/releases/latest)
+2. 安装 Balatro Archive Recorder **1.1.0 或以上**和对局历史。解压后，把各自的模组文件夹放入 `%APPDATA%\Balatro\Mods`，确保每个文件夹内能直接找到 `lovely.toml`。[记录器](https://github.com/haotiangod/BalatroArchiveRecorder) · [对局历史下载](https://github.com/haotiangod/BalatroRunArchive/releases/latest)
 3. 重启游戏，在选项菜单选择「对局历史」。
 
-想一次装齐，可从发布页下载 `BalatroArchiveSuite-2.0.0.zip`，包内有三个模组。账本也可按需单独安装。升级时把新文件复制到同名模组目录即可，已有档案可以继续读取。[整合包](https://github.com/haotiangod/BalatroRunArchive/releases/latest) · [账本浏览器](https://github.com/haotiangod/BalatroArchiveBrowser)
+想一次装齐，可从发布页下载整合包，包内有三个模组。账本也可按需单独安装。升级时把新文件复制到同名模组目录即可，已有档案可以继续读取。[整合包](https://github.com/haotiangod/BalatroRunArchive/releases/latest) · [账本浏览器](https://github.com/haotiangod/BalatroArchiveBrowser)
 
 如果同时启用了 Balatro Comfort Pack，确认其内置历史模块显示为 `external`，由独立记录器负责写入。
 
@@ -56,9 +58,18 @@ CSV 用 UTF-8 带 BOM，Excel 直接双击打开不会乱码。
 
 ## 界面
 
-点「卡组」或「难度」可在三列列表中按牌背或筹码和名称筛选。每页最多显示 15 项，再次打开会定位到已选项所在页。点「全部」清除这一项筛选。购买页每页展示 12 项，包含卡面、名称与次数。缺少对应模组时按档案中的名称显示。
+点「卡组」或「难度」会列出游戏内全部牌组或赌注，并按原版顺序排列，没打过的也可以选择；选中后只筛下方列表，没有记录时显示空记录。再次点击同一个筛选按钮保持当前面板，不关闭。购买页每页展示 12 项，包含卡面、名称与次数。缺少对应模组时按档案中的名称显示。
 
-历史战绩顶部一行：总对局 / 胜 / 负 / 连胜 / 未知。「未知」只算开了下一局、上一局没有结果的记录；正在进行的那一局不进任何统计，所以总对局 = 胜 + 负 + 未知。最高连胜在「统计」页。「统计」页的胜率同时给两个数：`97.7% (42/43)` 只算打完的局，`91.3% (42/46)` 把未知按输算，两个都保留。
+历史战绩顶部一行：总对局 / 胜 / 负 / 连胜 / 未知。正在进行的那一局不进统计；选过或跳过盲注后另开一局计为弃局，和普通失败一样计入负场并中断连胜。真正的「未知」只留给旧档案里无法判断结果的记录。最高连胜在「统计」页；胜率仍同时保留两个口径。
+
+## 详情显示与重开
+
+- 「最终状态」里的小丑使用实际牌面，显示版本、贴纸和原版效果；可以悬停查看说明并左右拖动。牌组的贴纸和赌注标记跟随当前档案以及游戏的贴纸显示开关。
+- 牌组页按花色展示整副牌，包含点数、花色、增强、版本和蜡封；同花色内可以拖动排序。
+- 「牌型等级」页在同一页显示等级、筹码、倍率、出牌次数和已解锁的隐藏牌型；旧记录缺少数值时按原版牌型公式推算并标 `*`。
+- 如果旧记录没有保存最终牌组、牌型或优惠券，界面会用牌组定义的基础牌组、基础牌型或初始优惠券保底显示，不会只显示 0。
+- 「对局」页底部的开关「未操作盲注的重开计入弃局」默认关闭。关闭时，没有选过或跳过任何盲注就另开一局的记录仍然写入档案，但列表和统计都隐藏；打开后才显示为弃局并计入负场。开关状态保存在 `%APPDATA%\Balatro\run-archive-settings.txt`。
+- 旧记录没有 `unplayed` 字段时，用报告里是否存在盲注节点推断；有节点就是普通弃局，没有节点就是未操作重开。
 
 历史战绩 →「详情」，四个页签：
 
@@ -90,17 +101,21 @@ CSV 用 UTF-8 带 BOM，Excel 直接双击打开不会乱码。
 |---|---|
 | 胜利 | 打完第 8 注 Boss 的瞬间，不管之后是否继续无尽。主判定用原版 `win_game()`；进入底注 9 也会补记一次，覆盖那些跳过了胜利画面的路径。进入 8-3 但没打过不算 |
 | 失败 | 盲注失败并结束游戏 |
-| 未知 | 开了下一局、上一局没结果。会中断连胜，但不计入胜负场次。这类局的信息从打得最远的那个盲注回填，不会停在开局时的底注 1 / 回合 0。**正在进行的那一局不算未知，也不进任何统计** |
+| 弃局 | 选过或跳过盲注后另开一局；计入负场并中断连胜 |
+| 未操作重开 | 没有进入任何盲注就另开一局；记录保留，默认隐藏，打开开关后按弃局显示和统计 |
+| 未知 | 旧档案中无法判断结果的记录；会中断连胜，不计入胜负场次 |
 
 ## 常见问题
 
 - **旧对局的盲注明细为什么较少？** 详情会显示档案里已有的数据。较早版本写入的档案可能只有购买和使用记录。
-- **为什么有一局显示「未知」？** 开始新局后，上一局若没有结算结果会显示为未知。它会中断连胜。进行中的对局仍显示在列表里，结算前不计入胜率。
+- **为什么有一局显示「未知」？** 新版本里，中途被新局替换的记录会按有没有选过盲注分成「弃局」和「未操作重开」；只有旧档案中无法推断结果时才显示未知。进行中的对局仍显示在列表里，结算前不计入统计。
+- **为什么有一局显示「弃局」但不应该算？** 如果它只是刷开局时没有碰盲注，关掉「未操作盲注的重开计入弃局」开关即可；记录仍保留在档案里。
+- **为什么旧记录只有基础牌组和牌型？** Recorder 1.1.0 之前不会在开局和中途保存这些字段，缺失的数据无法补录，界面只能按牌组定义给基础值。
 - **为什么有时最后一家商店的汇总为零？** 商店交易明细逐笔记录，开包、重掷与购买的汇总在进入下个盲注时结算。
 - **遇到缺记录或启动问题？** 请提供游戏、Lovely、记录器与历史界面的版本、复现步骤和相关日志。Windows 上的 Lovely 日志位于 `%APPDATA%\Balatro\Mods\lovely\log`。[提交 Issue](https://github.com/haotiangod/BalatroRunArchive/issues)
 
 ## 开发与许可
 
-对局历史界面由 tinycat 从 ZhiSunian 的 Balatro Comfort Pack 对局历史模块移植。当前 UI 在 `BalatroRunArchive/run_archive.lua`，采集与写盘由记录器维护，账本界面在自己的仓库维护。[原始项目](https://github.com/kekeasure/balatro-custom-mods) · [架构说明](docs/architecture.md)
+对局历史界面由 tinycat 从 ZhiSunian 的 Balatro Comfort Pack 对局历史模块移植。当前 UI 在 `BalatroRunArchive/run_archive.lua`，采集与写盘由记录器维护，账本界面在自己的仓库维护。小丑牌面、牌组、牌型和重开分类的显示代码来自 Battle Records 模组的本地合并，按 GPL-3.0 一同分发。[原始项目](https://github.com/kekeasure/balatro-custom-mods) · [架构说明](docs/architecture.md)
 
 本项目采用 GPL-3.0，完整源码随安装包提供。[完整许可证](LICENSE)

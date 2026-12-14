@@ -1,9 +1,27 @@
 local api = require("balatro_archive_recorder.recorder").api
+-- 历史详情里的卡牌与牌型显示沿用 Battle Records 的实现。
+-- 这些模块只依赖游戏对象，不依赖 Steamodded，因此仍可在仅装 Lovely 的环境加载。
+local preview = require("balatro_run_archive.preview_card")
+local joker_view = require("balatro_run_archive.joker_view")
+local hand_view = require("balatro_run_archive.hand_view")
+local deck_view = require("balatro_run_archive.deck_view")
 local function archive() return {runs = api.runs()} end
 local function find_run(id) return api.report(id) end
 
 local RunArchive = rawget(_G, "BalatroRunArchive") or {}
 _G.BalatroRunArchive = RunArchive
+
+local SETTINGS_FILE = "run-archive-settings.txt"
+local function save_settings()
+    if not love or not love.filesystem then return end
+    pcall(love.filesystem.write, SETTINGS_FILE,
+        "count_unplayed_restarts=" .. tostring(RunArchive.count_unplayed_restarts == true))
+end
+if RunArchive.count_unplayed_restarts == nil then
+    local ok, data = pcall(love and love.filesystem and love.filesystem.read or function() end, SETTINGS_FILE)
+    RunArchive.count_unplayed_restarts = ok and type(data) == "string"
+        and data:match("count_unplayed_restarts=true") ~= nil or false
+end
 
 RunArchive.list_page = RunArchive.list_page or 1
 RunArchive.detail_id = RunArchive.detail_id or nil
@@ -54,6 +72,33 @@ local NODE_LABEL_SCALE_OTHER = 0.27
 local FINAL_CARD_PAGE_SIZE = 32
 local FINAL_CARD_ROW_SIZE = 8
 local FINAL_CARD_SCALE = 0.42
+local ARCHIVE_VIEW_ID = "runarchive_embedded_view"
+
+-- 游戏每次调用 overlay_menu 都会把整个界面从下方滑上来。第一次打开保留这个动画，
+-- 之后的标签页、翻页、详情切换只替换内部的 UIBox，不再重建整个 overlay。
+local function show_archive(definition)
+    local overlay = G and G.OVERLAY_MENU
+    local panel = overlay and overlay.get_UIE_by_ID and overlay:get_UIE_by_ID(ARCHIVE_VIEW_ID)
+    if panel and panel.config and panel.config.object then
+        panel.config.object:remove()
+        panel.config.object = UIBox{ definition = definition, config = { align = "cm", parent = panel } }
+        panel.UIBox:recalculate()
+        return
+    end
+    G.FUNCS.overlay_menu({
+        definition = {
+            n = G.UIT.ROOT,
+            config = { align = "cm", colour = G.C.CLEAR, padding = 0 },
+            nodes = {{
+                n = G.UIT.O,
+                config = {
+                    id = ARCHIVE_VIEW_ID,
+                    object = UIBox{ definition = definition, config = { align = "cm" } }
+                }
+            }}
+        }
+    })
+end
 
 local function language_key()
     local lang = G and G.SETTINGS and (G.SETTINGS.real_language or G.SETTINGS.language) or nil
@@ -132,7 +177,9 @@ local text = {
         loss = "Loss",
         endless_loss = "Win / Endless ended",
         in_progress = "In Progress",
-        abandoned = "Unknown",
+        abandoned = "Abandoned",
+        unknown = "Unknown",
+        count_unplayed_restarts = "Count unplayed restarts",
         stats = "Runs #1# / Wins #2# / Losses #3# / Streak #4# / Unknown #5#",
         run_no = "Run #",
         deck = "Deck",
@@ -253,7 +300,9 @@ local text = {
         loss = "失败",
         endless_loss = "胜利 / 无尽止步",
         in_progress = "进行中",
-        abandoned = "未知",
+        abandoned = "弃局",
+        unknown = "未知",
+        count_unplayed_restarts = "未操作盲注的重开计入弃局",
         stats = "总对局 #1# / 胜 #2# / 负 #3# / 连胜 #4# / 未知 #5#",
         run_no = "第 ",
         deck = "卡组",
@@ -374,7 +423,9 @@ local text = {
         loss = "失敗",
         endless_loss = "勝利 / 無盡止步",
         in_progress = "進行中",
-        abandoned = "未知",
+        abandoned = "棄局",
+        unknown = "未知",
+        count_unplayed_restarts = "未操作盲注的重開計入棄局",
         stats = "總對局 #1# / 勝 #2# / 負 #3# / 連勝 #4# / 未知 #5#",
         run_no = "第 ",
         deck = "牌組",
@@ -683,9 +734,31 @@ local function localized_stake(run)
     return loc("stake") .. " " .. tostring(run.stake)
 end
 
+local unplayed_cache = {}
+
+-- 旧记录没有 unplayed 字段，按有没有盲注节点推断：一个节点都没有说明只是看了盲注选择页。
+local function run_is_unplayed(run)
+    if not run then return false end
+    if run.result ~= "abandoned" then return false end
+    if run.unplayed ~= nil then return run.unplayed == true end
+    local key = tostring(run.id)
+    if unplayed_cache[key] ~= nil then return unplayed_cache[key] end
+    local report = api.report(run.id)
+    local inferred = type(report) == "table" and type(report.nodes) == "table" and #report.nodes == 0 or false
+    unplayed_cache[key] = inferred
+    return inferred
+end
+
+local function run_is_hidden(run)
+    return run_is_unplayed(run) and not RunArchive.count_unplayed_restarts
+end
+
 local function result_label(run)
     if not run then return "-" end
-    return loc(run.result or run.status or "in_progress")
+    local result = run.result or run.status or "in_progress"
+    if result == "abandoned" then return loc("abandoned") end
+    if result == "unknown" then return loc("unknown") end
+    return loc(result)
 end
 
 local function format_card(item)
@@ -873,7 +946,7 @@ end
 
 local function reopen_detail_overlay()
     if G and G.FUNCS and G.FUNCS.overlay_menu then
-        G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
+        show_archive(create_UIBox_run_archive_detail())
     end
 end
 
@@ -1073,7 +1146,7 @@ local function compute_stats(runs)
         local run = counted[i]
         local result = run.result
         local won = is_win_result(result)
-        local lost = result == "loss"
+        local lost = result == "loss" or result == "abandoned"
         local deck_key = run.deck_key or run.deck_name or "-"
         -- A bucket is created for every run, including unknown ones, so the second rate below can
         -- count them in the denominator. Rows with no finished run are dropped after the loop, which
@@ -1101,7 +1174,7 @@ local function compute_stats(runs)
             -- the header line promises.
             stats.unknown = stats.unknown + 1
             -- Unknown result: not a loss, but the streak still breaks (user decision, 2026-12-01).
-            if result == "abandoned" then stats.current_streak = 0 end
+            stats.current_streak = 0
         end
 
         if stats.highest_stake ~= nil and tostring(run.stake) == tostring(stats.highest_stake) then
@@ -1282,6 +1355,19 @@ end
 local function deck_filter_options(runs)
     local options = {}
     local seen = { all = true }
+    local pool = G.P_CENTER_POOLS and G.P_CENTER_POOLS.Back or {}
+    for _, center in ipairs(pool) do
+        local value = center.key
+        if value and not center.omit and not seen[value] then
+            seen[value] = true
+            options[#options + 1] = {
+                value = value,
+                label = localized_name(value, "Back", center.name or value),
+                center = center,
+                order = tonumber(center.order) or math.huge
+            }
+        end
+    end
     if type(runs) == "table" then
         for _, run in ipairs(runs) do
             local value = deck_filter_value(run)
@@ -1299,6 +1385,19 @@ end
 local function stake_filter_options(runs)
     local options = {}
     local seen = { all = true }
+    local pool = G.P_CENTER_POOLS and G.P_CENTER_POOLS.Stake or {}
+    for index, center in ipairs(pool) do
+        local value = tostring(index)
+        if not center.omit and not seen[value] then
+            seen[value] = true
+            options[#options + 1] = {
+                value = value,
+                label = localized_name(center.key, "Stake", center.name or center.key),
+                center = center,
+                order = tonumber(center.order) or index
+            }
+        end
+    end
     if type(runs) == "table" then
         for _, run in ipairs(runs) do
             local value = stake_filter_value(run)
@@ -1391,8 +1490,12 @@ end
 local function visible_runs()
     local a = archive()
     local runs = a and a.runs or {}
-    normalize_archive_filters(runs)
-    return filtered_sorted_runs(runs)
+    local shown = {}
+    for _, run in ipairs(runs) do
+        if not run_is_hidden(run) then shown[#shown + 1] = run end
+    end
+    normalize_archive_filters(shown)
+    return filtered_sorted_runs(shown)
 end
 
 local function page_count()
@@ -1408,8 +1511,15 @@ end
 
 local function reopen_archive()
     if G and G.FUNCS and G.FUNCS.overlay_menu then
-        G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive() })
+        show_archive(create_UIBox_run_archive())
     end
+end
+
+G.FUNCS.runarchive_toggle_unplayed = function()
+    RunArchive.count_unplayed_restarts = not RunArchive.count_unplayed_restarts
+    save_settings()
+    RunArchive.list_page = 1
+    reopen_archive()
 end
 
 G.FUNCS.runarchive_prev_page = function()
@@ -1556,7 +1666,7 @@ local function create_run_row(run)
         RunArchive.seed_copied_id = nil -- a different run starts with an un-copied button
         RunArchive.node_id = nil -- a different run never keeps the previous node selection
         RunArchive.node_page = 1 -- ...nor its page
-        G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
+        show_archive(create_UIBox_run_archive_detail())
     end
 
     local scale = is_chinese_language() and 0.26 or 0.23
@@ -1572,7 +1682,7 @@ local function create_run_row(run)
     end
     local progress = loc("ante") .. " " .. tostring(run.final_ante or "-") .. " / " .. result_label(run)
 
-    return { n = G.UIT.R, config = { align = "cm", padding = 0.05, r = 0.08, colour = G.C.UI.TRANSPARENT_DARK }, nodes = {
+    return { n = G.UIT.R, config = { align = "cm", padding = 0.01, r = 0.10, colour = G.C.BLACK }, nodes = {
         { n = G.UIT.C, config = { align = "cl", minw = 1.05, maxw = 1.05, padding = 0.04 }, nodes = {
             text_node("#" .. tostring(run.id), scale, G.C.UI.TEXT_LIGHT, true)
         }},
@@ -1614,11 +1724,9 @@ end
 G.FUNCS.runarchive_open_filter = function(e)
     local kind = e and e.config and e.config.id
     if not kind then return end
-    if RunArchive.filter_open == kind then
-        RunArchive.filter_open = nil
-    else
-        RunArchive.filter_open = kind
-    end
+    -- 再次点击同一个筛选按钮时保持当前面板，不把已经打开的列表关掉。
+    if RunArchive.filter_open == kind then return end
+    RunArchive.filter_open = kind
     RunArchive.filter_page = nil
     RunArchive.page_jump = false
     reopen_archive()
@@ -1639,29 +1747,33 @@ G.FUNCS.runarchive_pick_filter = function(e)
 end
 
 local function visual_filter_rows(rows, options, kind, picked)
-    local pages = math.max(1, math.ceil((#options - 1) / FILTER_PAGE_SIZE))
+    -- 赌注只有 8 个，按 4 列排成两整行；牌组仍然是 3 列 × 5 行。
+    local columns = kind == "stake" and 4 or 3
+    local page_size = kind == "stake" and 12 or FILTER_PAGE_SIZE
+    local cell_width = kind == "stake" and 2.9 or 3.7
+    local pages = math.max(1, math.ceil((#options - 1) / page_size))
     if not RunArchive.filter_page then
         RunArchive.filter_page = 1
         for i = 2, #options do
             if options[i].value == picked then
-                RunArchive.filter_page = math.ceil((i - 1) / FILTER_PAGE_SIZE)
+                RunArchive.filter_page = math.ceil((i - 1) / page_size)
                 break
             end
         end
     end
     local page = math.min(RunArchive.filter_page, pages)
-    local first = (page - 1) * FILTER_PAGE_SIZE + 2
-    local last = math.min(#options, first + FILTER_PAGE_SIZE - 1)
+    local first = (page - 1) * page_size + 2
+    local last = math.min(#options, first + page_size - 1)
     rows[#rows + 1] = {n = G.UIT.R, config = {align = "cm", padding = 0.05}, nodes = {
         simple_button(loc("all"), "runarchive_pick_filter", picked == "all" and SELECTED or PANEL, 3.7, 0.27, kind, "all")
     }}
-    for i = first, last, 3 do
+    for i = first, last, columns do
         local line = {}
-        for j = i, math.min(i + 2, last) do
+        for j = i, math.min(i + columns - 1, last) do
             local opt = options[j]
             local label = short_name(opt.label, 20)
             local cell = simple_button(label, "runarchive_pick_filter", opt.value == picked and SELECTED or PANEL,
-                3.7, 0.27, kind, opt.value)
+                cell_width, 0.27, kind, opt.value)
             cell.config.minh = 0.76
             if label ~= opt.label then cell.config.on_demand_tooltip = {text = {opt.label}} end
             local icon = preview_icon(opt.center, 0.62)
@@ -1860,14 +1972,18 @@ end
 function create_UIBox_run_archive()
     local a = archive()
     local all_runs = a and a.runs or {}
+    local counted_runs = {}
+    for _, run in ipairs(all_runs) do
+        if not run_is_hidden(run) then counted_runs[#counted_runs + 1] = run end
+    end
     local runs = visible_runs()
-    local stats = compute_stats(all_runs)
+    local stats = compute_stats(counted_runs)
     local pages = clamp_page()
     local page = RunArchive.list_page or 1
     local start_i = ((page - 1) * LIST_PAGE_SIZE) + 1
     local end_i = math.min(#runs, start_i + LIST_PAGE_SIZE - 1)
-    local deck_options = deck_filter_options(all_runs)
-    local stake_options = stake_filter_options(all_runs)
+    local deck_options = deck_filter_options(counted_runs)
+    local stake_options = stake_filter_options(counted_runs)
 
     local rows = {
         { n = G.UIT.R, config = { align = "cm", padding = 0.05 }, nodes = {
@@ -1938,15 +2054,20 @@ function create_UIBox_run_archive()
             }}
         end
 
-        if not RunArchive.filter_open and RunArchive.confirm_clear then
-            rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.08 }, nodes = {
-                simple_button(loc("confirm_clear"), "runarchive_clear_confirm", G.C.RED, 2.1),
-                simple_button(loc("cancel_clear"), "runarchive_clear_cancel", G.C.BLUE, 1.5)
-            }}
-        elseif not RunArchive.filter_open then
-            rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.08 }, nodes = {
-                simple_button(loc("clear_archive"), "runarchive_clear_request", #all_runs > 0 and G.C.RED or G.C.UI.BACKGROUND_INACTIVE, 2.2)
-            }}
+        if not RunArchive.filter_open then
+            local footer = {
+                simple_button(loc("count_unplayed_restarts"), "runarchive_toggle_unplayed",
+                    RunArchive.count_unplayed_restarts and G.C.GREEN or G.C.BLUE, 6.0,
+                    is_chinese_language() and 0.24 or 0.20)
+            }
+            if RunArchive.confirm_clear then
+                footer[#footer + 1] = simple_button(loc("confirm_clear"), "runarchive_clear_confirm", G.C.RED, 2.1)
+                footer[#footer + 1] = simple_button(loc("cancel_clear"), "runarchive_clear_cancel", G.C.BLUE, 1.5)
+            else
+                footer[#footer + 1] = simple_button(loc("clear_archive"), "runarchive_clear_request",
+                    #all_runs > 0 and G.C.RED or G.C.UI.BACKGROUND_INACTIVE, 2.2)
+            end
+            rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.08 }, nodes = footer }
         end
     end
 
@@ -1964,7 +2085,7 @@ local function detail_tab_button(label, tab)
         RunArchive.detail_tab = tab
         RunArchive.node_id = nil -- switching tabs always returns to the node list
         RunArchive.node_page = 1 -- and to its first page
-        G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
+        show_archive(create_UIBox_run_archive_detail())
     end
     return simple_button(label, func, RunArchive.detail_tab == tab and G.C.GREEN or G.C.BLUE, 1.45)
 end
@@ -2031,7 +2152,10 @@ local function final_section_header(label, items, key)
     local expanded = RunArchive.final_expanded[key] and true or false
     local func = "runarchive_toggle_" .. key
     G.FUNCS[func] = function()
-        RunArchive.final_expanded[key] = not RunArchive.final_expanded[key]
+        local opening = not RunArchive.final_expanded[key]
+        -- 最终状态页一屏装不下多段展开的牌组；同一时间只保留一段展开。
+        RunArchive.final_expanded = {}
+        if opening then RunArchive.final_expanded[key] = true end
         RunArchive.final_pages[key] = 1
         reopen_detail_overlay()
     end
@@ -2056,9 +2180,202 @@ local function append_final_section(rows, label, items, key, fallback_set)
     end
 end
 
--- Final-hand-level tab. Deliberately its own page: a leveled run carries 10+ rows, and putting
--- them inside "final state" pushed the joker/deck/voucher sections off screen.
+-- Battle Records 的显示模块使用独立的 locale 表。这里把 Run Archive 已有的本地化
+-- 名称接过去，避免再维护一份中英文字符串。
+local function view_locale()
+    local group = language_group()
+    local zh = is_chinese_language()
+    local properties = {}
+    for _, key in ipairs({
+        "m_bonus", "m_mult", "m_wild", "m_glass", "m_steel", "m_stone", "m_gold", "m_lucky"
+    }) do
+        properties[key] = localized_name(key, "Enhanced", key)
+    end
+    local editions = edition_names[group] or edition_names.en
+    for key, label in pairs(editions) do properties[key] = label end
+    local seals = seal_names[group] or seal_names.en
+    for key, label in pairs(seals) do properties[key:lower()] = label end
+
+    return {
+        language = zh and "zh" or "en",
+        no_items = zh and "暂无记录" or "No entries",
+        unknown = zh and "未知" or "Unknown",
+        level = loc("hand_level") .. " %s",
+        suits = {
+            Spades = loc("spades"), Hearts = loc("hearts"),
+            Clubs = loc("clubs"), Diamonds = loc("diamonds")
+        },
+        properties = properties
+    }
+end
+
+local function view_joker(item)
+    local state = item.card_state or {}
+    local ability = state.ability or {}
+    local sticker_keys = {}
+    local seen = {}
+    for _, key in ipairs({"eternal", "perishable", "rental"}) do
+        if ability[key] then
+            sticker_keys[#sticker_keys + 1] = key
+            seen[key] = true
+        end
+    end
+    if SMODS and SMODS.Stickers then
+        for key in pairs(SMODS.Stickers) do
+            if not seen[key] and ability[key] then
+                sticker_keys[#sticker_keys + 1] = key
+                seen[key] = true
+            end
+        end
+    end
+    table.sort(sticker_keys)
+    return {
+        key = item.key,
+        name = item.fallback,
+        edition = item.edition,
+        edition_key = item.edition,
+        sticker_keys = sticker_keys,
+        ability = ability
+    }
+end
+
+local function view_playing_card(item)
+    local state = item.card_state or {}
+    local fields = state.save_fields or {}
+    return {
+        rank = item.rank,
+        suit = item.suit,
+        base_key = item.card_key or fields.card,
+        enhancement_key = item.enhancement_key or (item.set == "Enhanced" and item.key or nil),
+        edition = item.edition,
+        edition_key = item.edition,
+        seal = item.seal or state.seal,
+        ability = state.ability
+    }
+end
+
+-- 旧记录和开局时被中断的记录可能没有 final_deck；至少给出一副基础牌组，
+-- 而不是让界面显示 0 张。Abandoned / Checkered 这两副牌的基础构成单独处理。
+local function fallback_deck(run)
+    local cards = {}
+    if not G or not G.P_CARDS then return cards end
+    local center = G.P_CENTERS and G.P_CENTERS[run.deck_key]
+    local config = center and center.config or {}
+    local remove_faces = config.remove_faces or run.deck_key == "b_abandoned"
+    local checkered = run.deck_key == "b_checkered"
+    for base_key, face in pairs(G.P_CARDS) do
+        local suit, value = face and face.suit, face and face.value
+        if suit_order[suit] and rank_order[value] then
+            local include = true
+            if remove_faces and (value == "Jack" or value == "Queen" or value == "King") then include = false end
+            if checkered and not (suit == "Spades" or suit == "Hearts") then include = false end
+            if include then
+                cards[#cards + 1] = { rank = value, suit = suit, base_key = base_key, ability = {} }
+                if checkered then
+                    cards[#cards + 1] = { rank = value, suit = suit, base_key = base_key, ability = {} }
+                end
+            end
+        end
+    end
+    table.sort(cards, function(a, b)
+        local sa, sb = suit_order[a.suit] or 99, suit_order[b.suit] or 99
+        if sa ~= sb then return sa < sb end
+        local ra, rb = rank_order[a.rank] or 99, rank_order[b.rank] or 99
+        if ra ~= rb then return ra < rb end
+        return tostring(a.base_key) < tostring(b.base_key)
+    end)
+    return cards
+end
+
+local fallback_hand_keys = {
+    "Straight Flush", "Four of a Kind", "Full House", "Flush", "Straight",
+    "Three of a Kind", "Two Pair", "Pair", "High Card",
+}
+
+local function fallback_hands()
+    local hands = {}
+    for _, key in ipairs(fallback_hand_keys) do
+        hands[#hands + 1] = { key = key, name = localized_poker_hand(key),
+            level = 1, played = 0, visible = true }
+    end
+    return hands
+end
+
+local function display_vouchers(run)
+    if type(run.vouchers) == "table" and #run.vouchers > 0 then return run.vouchers end
+    local center = G and G.P_CENTERS and G.P_CENTERS[run.deck_key]
+    local voucher = center and center.config and center.config.voucher
+    if voucher then return { { key = voucher, set = "Voucher" } } end
+    return {}
+end
+
+local function view_record(run)
+    local record = {
+        deck_key = run.deck_key,
+        deck_name = localized_deck(run),
+        jokers = {},
+        cards = {},
+        hands = {}
+    }
+    for _, item in ipairs(run.final_jokers or {}) do
+        if type(item) == "table" then record.jokers[#record.jokers + 1] = view_joker(item) end
+    end
+    for _, item in ipairs(run.final_deck or {}) do
+        if type(item) == "table" then record.cards[#record.cards + 1] = view_playing_card(item) end
+    end
+    for _, hand in ipairs(run.hand_levels or {}) do
+        if type(hand) == "table" then
+            record.hands[#record.hands + 1] = {
+                key = hand.key,
+                name = localized_poker_hand(hand.key),
+                level = hand.level,
+                chips = hand.chips,
+                mult = hand.mult,
+                played = hand.played,
+                visible = hand.visible
+            }
+        end
+    end
+    if #record.cards == 0 then record.cards = fallback_deck(run) end
+    if #record.hands == 0 then record.hands = fallback_hands() end
+    return record
+end
+
+local function visual_render(name, builder)
+    local ok, result = pcall(builder)
+    if ok and type(result) == "table" then return result end
+    print("[BalatroRunArchive] " .. name .. " visual failed: " .. tostring(result))
+    return nil
+end
+
+local function as_option_row(node)
+    if node and node.n == G.UIT.R then return node end
+    return { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = { node } }
+end
+
+local function append_visual_section(rows, label, items, key, builder)
+    rows[#rows + 1] = final_section_header(label, items, key)
+    if not RunArchive.final_expanded[key] or type(items) ~= "table" or #items == 0 then return end
+    local node = builder()
+    rows[#rows + 1] = node and as_option_row(node) or row_text("", loc("none"))
+end
+
+-- 牌型页：等级、筹码、倍率、出牌次数同屏，并保留已解锁的隐藏牌型。
 local function detail_hand_levels(run)
+    local record = view_record(run)
+    local node = visual_render("hands", function()
+        return hand_view.render(record, 1, view_locale())
+    end)
+    if node then
+        return {{
+            n = G.UIT.R, config = { align = "cm", padding = 0.04, r = 0.10, colour = G.C.BLACK },
+            nodes = {{
+                n = G.UIT.C, config = { align = "cm", padding = 0.06 },
+                nodes = { node }
+            }}
+        }}
+    end
+
     local rows = {}
     local list = run and run.hand_levels
     if type(list) ~= "table" or #list == 0 then
@@ -2067,8 +2384,6 @@ local function detail_hand_levels(run)
     end
     local scale = is_chinese_language() and 0.26 or 0.24
     for _, hand in ipairs(list) do
-        -- The played count is what Supernova reads for its tooltip, and it belongs next to the
-        -- level far better than as a stray line under the joker cards (user feedback, 12-07).
         rows[#rows + 1] = row_text(
             localized_poker_hand(hand.key),
             loc("hand_level") .. " " .. tostring(hand.level or 1)
@@ -2080,9 +2395,19 @@ end
 
 local function detail_final(run)
     local rows = {}
-    append_final_section(rows, loc("jokers"), run.final_jokers or {}, "jokers", "Joker")
-    append_final_section(rows, loc("deck_cards"), run.final_deck or {}, "deck", "Enhanced")
-    append_final_section(rows, loc("vouchers"), run.vouchers or {}, "vouchers", "Voucher")
+    local record = view_record(run)
+    local locale = view_locale()
+    append_visual_section(rows, loc("jokers"), record.jokers, "jokers", function()
+        return visual_render("jokers", function()
+            return joker_view.render(record, 1, locale, preview)
+        end)
+    end)
+    append_visual_section(rows, loc("deck_cards"), record.cards, "deck", function()
+        return visual_render("deck", function()
+            return deck_view.render(record, 1, locale, preview)
+        end)
+    end)
+    append_final_section(rows, loc("vouchers"), display_vouchers(run), "vouchers", "Voucher")
     return rows
 end
 
@@ -2160,13 +2485,13 @@ end
 
 G.FUNCS.runarchive_hand_list_back = function()
     RunArchive.hand_list = false
-    G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
+    show_archive(create_UIBox_run_archive_detail())
 end
 
 G.FUNCS.runarchive_open_hand_list = function()
     RunArchive.hand_list = true
     RunArchive.hand_page = 1
-    G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
+    show_archive(create_UIBox_run_archive_detail())
 end
 
 -- Every shop/hand action of one section, one row each. Paging happens once for the whole blind
@@ -2354,7 +2679,7 @@ G.FUNCS.runarchive_copy_seed = function()
         love.system.setClipboardText(text)
     end
     RunArchive.seed_copied_id = run.id
-    G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
+    show_archive(create_UIBox_run_archive_detail())
 end
 
 G.FUNCS.runarchive_node_back = function()
@@ -2365,7 +2690,7 @@ G.FUNCS.runarchive_node_back = function()
     RunArchive.node_detail_page = 1
     RunArchive.hand_list = false
     RunArchive.hand_page = 1
-    G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
+    show_archive(create_UIBox_run_archive_detail())
 end
 
 -- Detail page, "by ante" view. Level one is one line per blind (1-1, 1-2, 1-3 ...); clicking a row
@@ -2413,7 +2738,7 @@ local function detail_nodes(run)
             RunArchive.hand_page = 1
             RunArchive.node_detail_page = 1
             RunArchive.hand_list = false
-            G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive_detail() })
+            show_archive(create_UIBox_run_archive_detail())
         end
         local cell_label = tostring(node.label or (tostring(node.ante) .. "-" .. tostring(node.slot)))
             .. " " .. localized_blind(node)
@@ -2493,7 +2818,12 @@ function create_UIBox_run_archive_detail()
     elseif RunArchive.detail_tab == "nodes" then
         for _, row in ipairs(detail_nodes(run)) do rows[#rows + 1] = row end
     else
-        for _, row in ipairs(detail_overview(run)) do rows[#rows + 1] = row end
+        rows[#rows + 1] = { n = G.UIT.R, config = {
+            align = "cm", padding = 0.04, r = 0.10, colour = G.C.BLACK
+        }, nodes = {
+            { n = G.UIT.C, config = { align = "cm", padding = 0.06 },
+                nodes = detail_overview(run) }
+        }}
     end
 
     return create_UIBox_generic_options({
@@ -2509,7 +2839,7 @@ G.FUNCS.runarchive_open = function()
     RunArchive.deck_page = 1
     RunArchive.filter_open = nil
     RunArchive.page_jump = false
-    G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive() })
+    show_archive(create_UIBox_run_archive())
 end
 
 -- Coming back from a run's detail keeps the list page the player was on. Only the top-level entry
@@ -2520,7 +2850,7 @@ G.FUNCS.runarchive_back_to_list = function()
     RunArchive.node_id = nil
     RunArchive.filter_open = nil
     RunArchive.page_jump = false
-    G.FUNCS.overlay_menu({ definition = create_UIBox_run_archive() })
+    show_archive(create_UIBox_run_archive())
 end
 
 local function create_options_archive_button()
